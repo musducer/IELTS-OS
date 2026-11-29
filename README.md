@@ -98,7 +98,7 @@ Suite rộng hơn có thêm dependency kiểm thử: `tests/test_docx_ir.py` dù
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-Dùng [requirements-test.txt](requirements-test.txt) cho dependency kiểm thử; có `npm run test:sync` cho membership regression. Runtime được pin qua [api/requirements.txt](api/requirements.txt) và [requirements.lock](requirements.lock). [tests/](tests/) là nơi chọn regression phù hợp; xem quy trình bên dưới trước khi diễn giải kết quả kiểm thử.
+Dùng [requirements-test.txt](requirements-test.txt) cho dependency kiểm thử; có `npm run test:sync` cho membership regression. Runtime có direct pins trong [api/requirements.txt](api/requirements.txt); [requirements.lock](requirements.lock) là constraints cho Docker/local. Vercel Python parser chỉ đọc các package pins trực tiếp trong API requirements. [tests/](tests/) là nơi chọn regression phù hợp; xem quy trình bên dưới trước khi diễn giải kết quả kiểm thử.
 
 ## Technology Stack
 

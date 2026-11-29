@@ -1,5 +1,10 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Vercel requirements parser — 2026-11-29
+
+Vercel production build of commit `443aaff` failed after Vite success because its Python function parser rejects `-c ../requirements.lock` inside `api/requirements.txt` (`PYTHON_REQUIREMENTS_PARSE_ERROR`). Keep that API file to direct package pins; Docker applies the constraints file explicitly with `pip -c requirements.lock`. Rebuild and verify Vercel deployment status before claiming release.
+
+
 ## Runtime/data hardening — 2026-11-28 (local, chưa deploy)
 
 - Sửa source of truth trong template/split; regenerate App.tsx. Student membership giữ server-only IDs, delete mang `__deletedStudentIds`; active legacy rules bảo vệ `deletedStudentIds` và `quizCatalogMigrated`. Không coi đây là hoàn tất UID authorization.

@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.lock ./requirements.lock
 COPY api/requirements.txt ./api/requirements.txt
 COPY requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt uvicorn[standard]==0.47.0
+RUN pip install --no-cache-dir -c requirements.lock -r requirements.txt uvicorn[standard]==0.47.0
 
 # Copy application code
 COPY api ./api
