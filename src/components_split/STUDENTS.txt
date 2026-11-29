@@ -1012,7 +1012,7 @@
                           </button>
                           {headerIconBtn('pin', () => { const nx = students.map(x => x.id === profile.id ? { ...x, isPinned: !x.isPinned } : x); setStudents(nx); syncData({ students: nx }); }, t('tip_pin_student'))}
                           {headerIconBtn('edit', () => { setEditStId(profile.id); setNewSt({ ...profile }); setShowAddStudent(true); }, t('common_edit'))}
-                          {headerIconBtn('trash', () => { if (confirm(tx(`Xóa học viên ${profile.name}?`, `Delete student ${profile.name}?`))) { const nx = students.filter(x => x && x.id !== profile.id); setStudents(nx as Student[]); syncData({ students: nx }); setProfileId(null); } }, t('common_delete'), true)}
+                          {headerIconBtn('trash', () => { if (confirm(tx(`Xóa học viên ${profile.name}?`, `Delete student ${profile.name}?`))) { const nx = students.filter(x => x && x.id !== profile.id); setStudents(nx as Student[]); syncData({ students: nx, __deletedStudentIds: [profile.id] }); setProfileId(null); } }, t('common_delete'), true)}
                         </div>
                       </div>
 

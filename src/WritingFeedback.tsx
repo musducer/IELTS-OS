@@ -1,6 +1,8 @@
 import React, { useState, useRef, useMemo, useLayoutEffect, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
+import { fetchMediaProxyDataUrl } from './authenticatedMedia';
+const writingApiBase = () => ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname) ? "http://localhost:8000" : "";
 import { useTranslation } from 'react-i18next';
 import { normalizeWritingTasks, countWritingWords, type WritingTaskDefinition } from './publicRelease';
 
@@ -1133,7 +1135,7 @@ const Ico: React.FC<{ name: string; size?: number; color?: string; className?: s
 // ==========================================
 // IMAGE TO DATA URL (CANVAS / PROXY EMBEDDING)
 // ==========================================
-export async function imageToDataUrl(url: string, existingImgEl?: HTMLImageElement | null): Promise<string> {
+export async function imageToDataUrl(url: string, existingImgEl?: HTMLImageElement | null, getToken: () => Promise<string> = async () => ""): Promise<string> {
   const normalized = normalizeChartUrl(url);
   if (!normalized) return '';
   if (normalized.startsWith('data:image/')) return normalized;
@@ -1144,14 +1146,9 @@ export async function imageToDataUrl(url: string, existingImgEl?: HTMLImageEleme
     const proxyUrl = `${apiBase}/api/image_base64?url=${encodeURIComponent(normalized)}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
-    const resp = await fetch(proxyUrl, { signal: controller.signal });
-    clearTimeout(timer);
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data?.dataUrl && typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:image/')) {
-        return data.dataUrl;
-      }
-    }
+    try {
+      return await fetchMediaProxyDataUrl(proxyUrl, getToken, fetch, controller.signal);
+    } finally { clearTimeout(timer); }
   } catch (e) {
     console.warn('[WritingFeedback] Backend image proxy failed, checking fallback:', e);
   }
@@ -1186,7 +1183,8 @@ export async function imageToDataUrl(url: string, existingImgEl?: HTMLImageEleme
 export async function resolveChartImageForPdf(
   activeTask: WritingTaskDefinition,
   activeTaskIndex: number,
-  quiz: any
+  quiz: any,
+  getToken: () => Promise<string> = async () => ""
 ): Promise<string> {
   const candidates: string[] = [];
 
@@ -1240,7 +1238,7 @@ export async function resolveChartImageForPdf(
 
   if (!rawUrl) return '';
 
-  return await imageToDataUrl(rawUrl, existingDomImg);
+  return await imageToDataUrl(rawUrl, existingDomImg, getToken);
 }
 
 // ==========================================
@@ -1673,13 +1671,13 @@ export default function WritingFeedback(props: WritingFeedbackDeskProps) {
         lang: isVi ? 'vi' : 'en',
       };
       const idToken = typeof currentUser?.getIdToken === 'function' ? await currentUser.getIdToken().catch(() => '') : '';
-      let res = await fetch('/api/ai_critique', {
+      let res = await fetch(`${writingApiBase()}/api/ai_critique`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
         body: JSON.stringify(payload),
       });
       if (res.status === 404) {
-        res = await fetch('/api/ai_feedback', {
+        res = await fetch(`${writingApiBase()}/api/ai_feedback`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
           body: JSON.stringify(payload),
@@ -1832,7 +1830,7 @@ export default function WritingFeedback(props: WritingFeedbackDeskProps) {
     setAiModal({ open: true, loading: true, error: '', data: null });
     try {
       const idToken = typeof currentUser?.getIdToken === 'function' ? await currentUser.getIdToken().catch(() => '') : '';
-      const resp = await fetch('/api/ai_feedback', {
+      const resp = await fetch(`${writingApiBase()}/api/ai_feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
         body: JSON.stringify({
@@ -1982,7 +1980,7 @@ export default function WritingFeedback(props: WritingFeedbackDeskProps) {
       const activeTaskIndex = writingTasks.findIndex(t => t.id === activeTask.id) >= 0
         ? writingTasks.findIndex(t => t.id === activeTask.id)
         : (taskNumber - 1);
-      const resolvedChartDataUrlOrUrl = await resolveChartImageForPdf(activeTask, activeTaskIndex, reviewQuiz.quiz);
+      const resolvedChartDataUrlOrUrl = await resolveChartImageForPdf(activeTask, activeTaskIndex, reviewQuiz.quiz, async () => typeof currentUser?.getIdToken === "function" ? currentUser.getIdToken() : "");
 
       const html = buildVectorPdfDossierHtml({
         studentName,

@@ -22,6 +22,13 @@ class _Response:
 
 
 class ProviderRouterTests(unittest.TestCase):
+    def setUp(self):
+        # These tests explicitly exercise urllib serialization; do not bypass their
+        # mocked transport through the production requests.Session fast path.
+        transport = patch.object(index, "_HTTP_SESSION", None)
+        transport.start()
+        self.addCleanup(transport.stop)
+
     def _key_pool(self, *names):
         first = names[0]
         if first == "GROQ_API_KEY":
@@ -50,7 +57,7 @@ class ProviderRouterTests(unittest.TestCase):
 
         self.assertEqual((text, error), ("ok", ""))
         self.assertEqual((bounded_text, bounded_error), ("ok", ""))
-        self.assertEqual(seen_timeouts, [55.0, 7.25])
+        self.assertEqual(seen_timeouts, [12.0, 7.25])
 
     def test_deadline_aware_router_rotates_provider_families(self):
         calls = []
@@ -92,7 +99,7 @@ class ProviderRouterTests(unittest.TestCase):
 
         self.assertEqual((text, error), ("legacy-success", ""))
         self.assertEqual([item[0] for item in calls], ["groq", "groq", "cerebras"])
-        self.assertEqual([item[2] for item in calls], [55.0, 55.0, 55.0])
+        self.assertEqual([item[2] for item in calls], [12.0, 12.0, 12.0])
         gemini.assert_not_called()
 
     def test_expired_router_deadline_makes_no_network_call(self):

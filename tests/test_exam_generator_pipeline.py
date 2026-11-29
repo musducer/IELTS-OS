@@ -79,6 +79,7 @@ def structure_payload():
 def source_outline(user: str, *, exam_type: str = "Reading", numbers=(1, 2)):
     source = user.split("<SOURCE_DATA>", 1)[1].split("</SOURCE_DATA>", 1)[0]
     blocks = json.loads(source)
+    metadata = [b["block_id"] for b in blocks if str(b.get("visible_text") or b.get("text") or "").startswith("[TYPE]")]
     return {
         "exam_type": exam_type,
         "title": "Rich format contract",
@@ -86,12 +87,12 @@ def source_outline(user: str, *, exam_type: str = "Reading", numbers=(1, 2)):
             "label": "Passage 1",
             "passage_block_ids": [],
             "groups": [{
-                "block_ids": [block["block_id"] for block in blocks],
+                "block_ids": [block["block_id"] for block in blocks if block["block_id"] not in metadata],
                 "question_numbers": list(numbers),
                 "task_number": 0,
             }],
         }],
-        "metadata_block_ids": [],
+        "metadata_block_ids": metadata,
     }
 
 
@@ -201,7 +202,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             provider = CompletePipelineProvider()
             pipeline = ExamGenerationPipeline(provider, PipelineConfig(state_dir=Path(directory), max_repairs=0, question_workers=1))
-            source = "Italic source lead. Centered bold heading."
+            source = "Italic source lead\nCentered bold heading"
             first = pipeline.generate(source, {"exam_type": "Reading"})
             second = pipeline.generate(source, {"exam_type": "Reading"})
 
@@ -256,7 +257,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
                 state_dir=Path(directory), max_repairs=0, question_workers=1,
                 provider_attempts=2, provider_timeout_seconds=60,
             ))
-            result = pipeline.generate("Italic source lead. Centered bold heading.", {"exam_type": "Reading"})
+            result = pipeline.generate("Italic source lead\nCentered bold heading", {"exam_type": "Reading"})
 
         self.assertEqual(result.status, "READY_FOR_REVIEW")
         self.assertEqual(result.validation_state, "PASS")
@@ -311,7 +312,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
                 state_dir=Path(directory), max_repairs=0, question_workers=0,
                 provider_attempts=2, provider_timeout_seconds=60,
             ))
-            result = pipeline.generate("Italic source lead. Centered bold heading.", {"exam_type": "Reading"})
+            result = pipeline.generate("Italic source lead\nCentered bold heading", {"exam_type": "Reading"})
 
         self.assertEqual(provider.generate_calls, 1)
         self.assertEqual(result.status, "MANUAL_REVIEW")
@@ -372,7 +373,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
                 state_dir=Path(directory), max_repairs=0, question_workers=1,
                 provider_attempts=1, provider_timeout_seconds=60,
             ))
-            result = pipeline.generate("Italic source lead. Centered bold heading.", {"exam_type": "Reading"})
+            result = pipeline.generate("Italic source lead\nCentered bold heading", {"exam_type": "Reading"})
 
         self.assertEqual(result.status, "MANUAL_REVIEW")
         self.assertEqual(result.issues[0]["code"], "EXPLANATION_FAILED")
@@ -408,7 +409,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
                 state_dir=Path(directory), max_repairs=0, question_workers=1,
                 provider_attempts=1, provider_timeout_seconds=60,
             ))
-            result = pipeline.generate("Italic source lead. Centered bold heading.", {"exam_type": "Reading"})
+            result = pipeline.generate("Italic source lead\nCentered bold heading", {"exam_type": "Reading"})
 
         self.assertIn("Do not solve or explain", provider.structure_system)
         self.assertIn("correct_answers to []", GENERATOR_SYSTEM)
@@ -444,9 +445,9 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
                 checkpoint.clear()
                 checkpoint.update(value)
 
-            first = pipeline.generate("Italic source lead. Centered bold heading.",
+            first = pipeline.generate("Italic source lead\nCentered bold heading",
                                       {"exam_type": "Reading"}, use_cache=False, on_checkpoint=save)
-            second = pipeline.generate("Italic source lead. Centered bold heading.",
+            second = pipeline.generate("Italic source lead\nCentered bold heading",
                                        {"exam_type": "Reading"}, use_cache=False,
                                        checkpoint=checkpoint, on_checkpoint=save)
 
@@ -479,7 +480,7 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
             result = ExamGenerationPipeline(provider, PipelineConfig(
                 state_dir=Path(directory), max_repairs=1, question_workers=2,
                 provider_attempts=1, provider_timeout_seconds=60,
-            )).generate("Italic source lead. Centered bold heading.", {"exam_type": "Reading"}, use_cache=False)
+            )).generate("Italic source lead\nCentered bold heading", {"exam_type": "Reading"}, use_cache=False)
 
         self.assertEqual(result.status, "READY_FOR_REVIEW")
         self.assertEqual(provider.explanation_repairs, [1])
@@ -536,8 +537,8 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
             paths = []
             for name in ("first.docx", "second.docx"):
                 document = docx.Document()
-                document.add_paragraph("[TYPE] Reading")
-                document.add_paragraph("Italic source lead. Centered bold heading.")
+                document.add_paragraph("Italic source lead")
+                document.add_paragraph("Centered bold heading")
                 path = Path(directory) / name
                 document.save(path)
                 paths.append(str(path))
@@ -545,10 +546,10 @@ class ExamGeneratorPipelineTests(unittest.TestCase):
             pipeline = ExamGenerationPipeline(provider, PipelineConfig(
                 state_dir=Path(directory) / "state", max_workers=2, question_workers=2, max_repairs=0,
             ))
-            results = pipeline.transform_raw_docx_batch(paths)
+            results = pipeline.transform_raw_docx_batch(paths, {"exam_type": "Reading"})
 
             self.assertEqual([result.original_filename for result in results], ["first.docx", "second.docx"])
-            self.assertTrue(all(result.status == "READY_FOR_REVIEW" for result in results))
+            self.assertTrue(all(result.status == "READY_FOR_REVIEW" for result in results), [(result.status, result.error) for result in results])
             self.assertTrue(all(result.question_count == 2 for result in results))
             self.assertTrue(all(result.solved_count == 2 for result in results))
             self.assertLessEqual(provider.peak, 4)  # 2 files × at most 2 question workers each

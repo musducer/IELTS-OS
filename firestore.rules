@@ -28,6 +28,8 @@ service cloud.firestore {
           'sharedLinks',
           'quizzes',
           'quizTombstones',
+          'quizCatalogMigrated',
+          'deletedStudentIds',
           'deletedHistoryIds',
           'deletedScheduleIds',
           'deletedTransactionIds',

@@ -25,7 +25,10 @@ import type {
   StudentQuestProgress,
   TopicAssignment,
 } from "./quest";
-import WritingFeedback from "./WritingFeedback";
+import { studentMergeCandidates } from "./syncSafety";
+import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
+import { migrateCatalogTransaction } from "./catalogMigration";
+const WritingFeedback = React.lazy(() => import("./WritingFeedback"));
 import {
   DEFAULT_GIFT_CATALOG,
   DEFAULT_REWARD_MECHANISMS,
@@ -3922,6 +3925,14 @@ export default function IeltsSupremeOS() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userRole, setUserRole] = useState<"TEACHER" | "STUDENT" | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const accountEpochRef = useRef({ uid: "", epoch: 0 });
+  const serverWorkspaceReadyRef = useRef(false);
+  const [serverHydrated, setServerHydrated] = useState(false);
+  const offlineReplayRef = useRef<() => Promise<void>>(async () => {});
+  const syncDataRef = useRef<(payload: any) => Promise<boolean>>(async () => false);
+  const [hydrationError, setHydrationError] = useState("");
+  const [workspaceRetry, setWorkspaceRetry] = useState(0);
+  const [storageWarning, setStorageWarning] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPwd, setShowPwd] = useState(false);
@@ -4425,7 +4436,7 @@ export default function IeltsSupremeOS() {
     if (writingSandboxLoading) return;
     setWritingSandboxLoading(true);
     try {
-      const res = await fetch("/api/writing_sandbox_coach", {
+      const res = await fetch(`${getApiBase()}/api/writing_sandbox_coach`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -5649,13 +5660,13 @@ export default function IeltsSupremeOS() {
     try { localStorage.removeItem(pendingCoinOperationKey()); } catch (e) {}
   };
   const readLocalDeletedPackageIds = (): string[] => {
-    try { return JSON.parse(localStorage.getItem('ielts_deleted_real_exam_packages') || '[]'); } catch { return []; }
+    try { return JSON.parse(localStorage.getItem(`ielts-os:${firebaseConfig.projectId}:${auth.currentUser?.uid || 'anonymous'}:deleted-packages:v1`) || '[]'); } catch { return []; }
   };
   const addLocalDeletedPackageIds = (ids: string[]) => {
     try {
       const current = new Set(readLocalDeletedPackageIds());
       ids.forEach(id => current.add(String(id)));
-      localStorage.setItem('ielts_deleted_real_exam_packages', JSON.stringify(Array.from(current).slice(-200)));
+      localStorage.setItem(`ielts-os:${firebaseConfig.projectId}:${auth.currentUser?.uid || 'anonymous'}:deleted-packages:v1`, JSON.stringify(Array.from(current).slice(-200)));
     } catch { }
   };
   const pendingWorkspaceMutationsKey = () => `ielts_pending_workspace_mutations_${String(currentUser?.email || "user").toLowerCase()}`;
@@ -5664,18 +5675,8 @@ export default function IeltsSupremeOS() {
       const raw = localStorage.getItem(pendingWorkspaceMutationsKey());
       const parsed = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(parsed)) return [];
-      const now = Date.now();
-      const valid = parsed.filter((entry: any) =>
-        entry?.id &&
-        entry?.payload &&
-        typeof entry.payload === "object" &&
-        (!entry.createdAt || now - entry.createdAt < 24 * 60 * 60 * 1000) &&
-        (entry.retryCount || 0) < 3
-      );
-      if (valid.length !== parsed.length) {
-        if (valid.length) localStorage.setItem(pendingWorkspaceMutationsKey(), JSON.stringify(valid));
-        else localStorage.removeItem(pendingWorkspaceMutationsKey());
-      }
+      const valid = parsed.filter((entry: any) => entry?.id && entry?.payload && typeof entry.payload === "object");
+      // Invalid/expired/failed entries are retained on disk for diagnostics/recovery.
       return valid;
     } catch { return []; }
   };
@@ -5785,17 +5786,24 @@ export default function IeltsSupremeOS() {
       : baseCatalog;
     setQuizCatalogState(recoveredCatalog);
   };
-  const migrateLegacyQuizCatalog = async (legacyCatalog: Quiz[]) => {
-    if (userRole !== "TEACHER" || quizCatalogMigratedRef.current || quizCatalogMigrationInFlightRef.current) return;
+  const migrateLegacyQuizCatalog = async () => {
+    if (userRole !== "TEACHER" || !serverWorkspaceReadyRef.current || quizCatalogMigratedRef.current || quizCatalogMigrationInFlightRef.current) return;
+    const epoch = accountEpochRef.current.epoch;
+    const uid = currentUser?.uid;
+    const assertCurrent = () => {
+      if (!uid || auth.currentUser?.uid !== uid || accountEpochRef.current.epoch !== epoch || !serverWorkspaceReadyRef.current)
+        throw new Error("ACCOUNT_CHANGED_OR_NOT_HYDRATED");
+    };
     quizCatalogMigrationInFlightRef.current = true;
     try {
-      if (legacyCatalog.length) await persistQuizCatalog(legacyCatalog);
-      await setDoc(DB_DOC_REF, { quizCatalogMigrated: true, quizzes: [] }, { merge: true });
+      await runTransaction(db, transaction => migrateCatalogTransaction(transaction, DB_DOC_REF,
+        id => doc(QUIZZES_COLLECTION_REF, id), assertCurrent));
+      assertCurrent();
       quizCatalogMigratedRef.current = true;
     } catch (error) {
-      console.error("Quiz catalog migration failed:", error);
+      console.error("Quiz catalog migration deferred; legacy data preserved:", error);
     } finally {
-      quizCatalogMigrationInFlightRef.current = false;
+      if (accountEpochRef.current.epoch === epoch) quizCatalogMigrationInFlightRef.current = false;
     }
   };
 
@@ -5811,13 +5819,16 @@ export default function IeltsSupremeOS() {
           setShowDebtWarning(false);
       }
 
-      let localSessionId = localStorage.getItem("ielts_os_device_session");
+      let localSessionId: string | null = null;
+      try { localSessionId = localStorage.getItem("ielts_os_device_session"); } catch { setStorageWarning(true); return; }
       let shouldForceSyncSession = false;
 
       if (!localSessionId) {
           localSessionId = "DEV_SESSION_" + Date.now().toString() + "_" + Math.random().toString(36).substring(2, 7);
-          localStorage.setItem("ielts_os_device_session", localSessionId);
-          localStorage.setItem("ielts_os_session_created_at", Date.now().toString());
+          try {
+            localStorage.setItem("ielts_os_device_session", localSessionId);
+            localStorage.setItem("ielts_os_session_created_at", Date.now().toString());
+          } catch { setStorageWarning(true); return; }
           shouldForceSyncSession = true;
       }
 
@@ -6465,11 +6476,12 @@ useEffect(() => {
   useEffect(() => {
     fetch("https://api.ipify.org?format=json").then((res: any) => res.json()).then((data: any) => setStudentIp(data.ip)).catch(() => setStudentIp("Unknown IP"));
     void syncTimeNetwork().then((synced) => { setTimeOffset(0); setIsTimeSynced(synced); });
-    const savedLogin = localStorage.getItem('ielts_last_login');
+    let savedLogin: string | null = null;
+    try { savedLogin = localStorage.getItem('ielts_last_login'); } catch { setStorageWarning(true); }
     if (savedLogin) setLastLoginTime(savedLogin);
     
     const handleOffline = () => setIsOffline(true);
-    const handleOnline = () => { setIsOffline(false); flushOfflineQueue(); };
+    const handleOnline = () => { setIsOffline(false); void offlineReplayRef.current(); };
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
     return () => { window.removeEventListener("offline", handleOffline); window.removeEventListener("online", handleOnline); };
@@ -6478,28 +6490,32 @@ useEffect(() => {
   // Đồng bộ hàng đợi nộp bài offline (gọi khi online lại + khi tải app)
   const flushOfflineQueue = async () => {
     const email = currentUser?.email;
-    if (!email || !navigator.onLine) return;
+    const replayUid = currentUser?.uid;
+    const replayEpoch = accountEpochRef.current.epoch;
+    const isCurrentReplay = () => !!replayUid && auth.currentUser?.uid === replayUid && accountEpochRef.current.epoch === replayEpoch && serverWorkspaceReadyRef.current;
+    if (!email || !navigator.onLine || !isCurrentReplay()) return;
     // Replay ordinary teacher/student actions first. Quiz/vocab/result journals below
     // remain specialised because they have stronger item-level acknowledgement rules.
     await flushPendingWorkspaceMutations();
+    if (!isCurrentReplay()) return;
     // A quest submission carries both a normal result and append-only unlock state.
     // Replay the durable journal first. Each entry is removed only after its Firestore
     // transaction succeeds, so a false-positive navigator.onLine can never erase a pass.
     const pendingQuestSubmissions = readPendingQuestSubmissions(email);
     for (const pendingQuest of pendingQuestSubmissions) {
+      if (!isCurrentReplay()) return;
       const pendingResult = pendingQuest?.result;
       if (pendingResult?.id) {
         setQuizResults(prev => {
+          if (!isCurrentReplay()) return prev;
           const ids = new Set(prev.map(item => String(item?.id || "")));
           return ids.has(String(pendingResult.id)) ? prev : [pendingResult, ...prev];
         });
       }
       if (Array.isArray(pendingQuest?.questProgress)) {
-        setQuestProgress(prev => mergeQuestProgressCollections(
-          prev,
-          pendingQuest.questProgress,
-          topicAssignments
-        ));
+        setQuestProgress(prev => isCurrentReplay() ? mergeQuestProgressCollections(
+          prev, pendingQuest.questProgress, topicAssignments
+        ) : prev);
       }
       try {
         const synced = await syncData({
@@ -6508,7 +6524,9 @@ useEffect(() => {
           ...(Array.isArray(pendingQuest.students) ? { students: pendingQuest.students } : {}),
           ...(pendingQuest.coinOperation ? { __coinOperation: pendingQuest.coinOperation } : {}),
         });
-        if (!synced) {
+        if (!isCurrentReplay()) return;
+        if (!isCurrentReplay()) return;
+      if (!synced) {
           console.warn("Pending quest sync was not acknowledged; preserving the local journal.");
           return;
         }
@@ -6519,6 +6537,7 @@ useEffect(() => {
         return;
       }
     }
+    if (!isCurrentReplay()) return;
     // Tương thích ngược: gộp key cũ (1 kết quả) vào hàng đợi
     const legacy = localStorage.getItem(`ielts_offline_result_${email}`);
     let q = readOfflineQueue(email);
@@ -6533,11 +6552,13 @@ useEffect(() => {
     if (!q.length) return;
     try {
       setQuizResults(prev => {
+          if (!isCurrentReplay()) return prev;
         const ids = new Set(prev.map(r => String(r?.id || "")));
         return [...q.filter((r: any) => !ids.has(String(r?.id || ""))), ...prev];
       });
       const pendingCoinOperation = readPendingCoinOperation();
       const synced = await syncData({ quizResults: q, ...(pendingCoinOperation ? { __coinOperation: pendingCoinOperation } : {}) });
+      if (!isCurrentReplay()) return;
       if (!synced) {
         console.warn("Offline result sync was not acknowledged; preserving the local queue.");
         return;
@@ -6550,10 +6571,11 @@ useEffect(() => {
     }
   };
 
-  // Flush khi app vừa tải xong và đang online (phòng khi sự kiện 'online' bị bỏ lỡ lúc app đóng)
+  // Foreground listeners must call the latest account/hydration closure.
+  offlineReplayRef.current = flushOfflineQueue;
   useEffect(() => {
-    if (loaded && currentUser?.email && navigator.onLine) flushOfflineQueue();
-  }, [loaded, currentUser]);
+    if (loaded && serverHydrated && currentUser?.email && navigator.onLine) void offlineReplayRef.current();
+  }, [loaded, currentUser, serverHydrated]);
 
   const myTeacherName = useMemo(() => {
     if (!currentUser) return "Teacher";
@@ -6572,11 +6594,34 @@ useEffect(() => {
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (accountEpochRef.current.uid !== (user?.uid || "")) {
+          accountEpochRef.current = { uid: user?.uid || "", epoch: accountEpochRef.current.epoch + 1 };
+          serverWorkspaceReadyRef.current = false; setServerHydrated(false);
+          setRealExamSession(null); setRealExamInstructionGate(null);
+          setPendingAudioResume(null); setHardLocked(false); setGracePeriod(null);
+          writingAttemptIdRef.current = ""; writingSubmittingRef.current = false;
+          if (writingAutosaveTimerRef.current) window.clearTimeout(writingAutosaveTimerRef.current);
+          trueEndTimeRef.current = 0;
+          writeInFlightRef.current = 0; suppressSnapshotUntilRef.current = 0; lastLocalMutationAtRef.current = 0;
+          workspaceSyncChainRef.current = Promise.resolve();
+          inFlightMutationIdsRef.current.clear();
+          setLoaded(false); setHydrationError("");
+          setStudents([]); setHistory([]); setTransactions([]); setSchedules([]);
+          setQuizCatalogState([]); setQuizResults([]); setQuestProgress([]);
+          setTopicAssignments([]); setRealExamPackages([]); setLiveSessions([]);
+          setReviewQuiz(null); setActiveExam(null); setPendingExamState(null);
+          quizCatalogReadyRef.current = false; quizCatalogMigratedRef.current = false; quizCatalogMigrationInFlightRef.current = false;
+          setAiGenerationBatch(null); aiGenerationBatchRef.current = null;
+          aiGenerationDriverRef.current = { batchId: "", inFlight: false, stopped: true, epoch: aiGenerationDriverRef.current.epoch + 1 };
+          if (aiGenerationPollTimerRef.current) window.clearTimeout(aiGenerationPollTimerRef.current);
+          latestOptimisticWorkspaceRef.current = { timestamp: 0 };
+          sessionConfirmedRef.current = false; myClaimAtRef.current = 0;
+      }
       setCurrentUser(user);
       if (user) {
           (window as any).__ielts_user_id = user.email;
           setUserRole(isTeacherEmail(user.email) ? "TEACHER" : "STUDENT");
-          localStorage.setItem('ielts_last_login', new Date(getRealTime()).toLocaleString('vi-VN'));
+          try { localStorage.setItem('ielts_last_login', new Date(getRealTime()).toLocaleString('vi-VN')); } catch { setStorageWarning(true); }
           setLoginLoading(false);
       } else { setUserRole(null); }
       setAuthChecking(false);
@@ -6585,6 +6630,9 @@ useEffect(() => {
   }, []);
 
   useEffect(() => {
+    if (authChecking || !currentUser || !userRole) return;
+    const subscriptionEpoch = accountEpochRef.current.epoch;
+    const isCurrentAccount = () => accountEpochRef.current.epoch === subscriptionEpoch && auth.currentUser?.uid === currentUser.uid;
     syncTimeNetwork();
     const timeSyncInterval = setInterval(syncTimeNetwork, 3 * 60 * 1000); 
 // ==========================================
@@ -6639,6 +6687,23 @@ const mergeMyPermanents = (prev: any, incoming: any[]) => {
 };
 
 const applyWorkspaceSnapshot = (snap: any) => {
+  if (!isCurrentAccount()) return;
+  if (!snap.exists()) {
+    if (!snap.metadata?.fromCache) { serverWorkspaceReadyRef.current = false; setServerHydrated(false); }
+    if (!snap.metadata?.fromCache) setHydrationError("Không tìm thấy workspace trên máy chủ. Hãy liên hệ quản trị viên; dữ liệu trên thiết bị được giữ nguyên.");
+    return;
+  }
+  const workspaceData = snap.data();
+  if (!workspaceShapeValid(workspaceData)) {
+    if (!snap.metadata?.fromCache) { serverWorkspaceReadyRef.current = false; setServerHydrated(false); }
+    if (!snap.metadata?.fromCache) setHydrationError("Dữ liệu workspace chưa hợp lệ. Hệ thống đã chặn ghi để bảo vệ dữ liệu.");
+    return;
+  }
+  if (!snap.metadata?.fromCache && !snap.metadata?.hasPendingWrites) {
+    serverWorkspaceReadyRef.current = true;
+    setServerHydrated(true);
+    setHydrationError("");
+  }
   // Ignore Firestore's local/cache echoes or stale server reads while our mutation is in flight
   // or within the post-write settling window.
   const isUnconfirmedEcho = snap.metadata?.hasPendingWrites || snap.metadata?.fromCache;
@@ -6712,15 +6777,15 @@ const applyWorkspaceSnapshot = (snap: any) => {
     if (pendingQuizWrite && !pendingQuizWrite.quizzes.some((q: any) => q.isPatch)) {
       // The prior browser session ended before Firestore acknowledged its write. Retry
       // after this snapshot has settled; syncData clears the record only on success.
-      window.setTimeout(() => { void syncData({ __quizUpserts: pendingQuizWrite.quizzes, __quizDeletedIds: pendingQuizWrite.deletedIds || [] }); }, 0);
+      window.setTimeout(() => { if (isCurrentAccount() && serverWorkspaceReadyRef.current) void syncDataRef.current({ __quizUpserts: pendingQuizWrite.quizzes, __quizDeletedIds: pendingQuizWrite.deletedIds || [] }); }, 0);
     }
-    if (!quizCatalogMigratedRef.current && userRole === "TEACHER") {
-      void migrateLegacyQuizCatalog(serverQuizzes);
+    if (!quizCatalogMigratedRef.current && userRole === "TEACHER" && !snap.metadata?.fromCache && !snap.metadata?.hasPendingWrites) {
+      void migrateLegacyQuizCatalog();
     }
     if (pendingCoinOperation) {
       // Retry a purchase/award that may have been interrupted by a backgrounded tab.
       // The transaction ledger makes this safe even if the server already applied it.
-      window.setTimeout(() => { void syncData({ __coinOperation: pendingCoinOperation }); }, 0);
+      window.setTimeout(() => { if (isCurrentAccount() && serverWorkspaceReadyRef.current) void syncDataRef.current({ __coinOperation: pendingCoinOperation }); }, 0);
     }
     const serverQuizResults = clean(d.quizResults) as QuizResult[];
     const pendingQuestSubmissions = userRole === "STUDENT" && currentUser?.email
@@ -6811,17 +6876,25 @@ const applyWorkspaceSnapshot = (snap: any) => {
     const handleForeground = () => {
       if (writeInFlightRef.current > 0 || Date.now() - lastLocalMutationAtRef.current < 2500) return;
       void refreshCloudAfterForeground();
-      void flushOfflineQueue();
+      void offlineReplayRef.current();
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") handleForeground();
     };
 
-    const unsub = onSnapshot(DB_DOC_REF, applyWorkspaceSnapshot);
+    const onWorkspaceError = (error: any) => {
+      if (!isCurrentAccount()) return;
+      serverWorkspaceReadyRef.current = false; setServerHydrated(false);
+      setHydrationError(error?.code === "permission-denied"
+        ? "Tài khoản chưa có quyền tải workspace. Dữ liệu trên thiết bị chưa bị xóa."
+        : "Chưa tải được dữ liệu máy chủ. Kiểm tra kết nối và thử lại; dữ liệu trên thiết bị được giữ nguyên.");
+    };
+    const unsub = onSnapshot(DB_DOC_REF, { includeMetadataChanges: true }, applyWorkspaceSnapshot, onWorkspaceError);
 
-    const unsubQuizzes = onSnapshot(QUIZZES_COLLECTION_REF, applyQuizCatalogSnapshot);
+    const unsubQuizzes = onSnapshot(QUIZZES_COLLECTION_REF, { includeMetadataChanges: true }, (snap) => { if (isCurrentAccount()) applyQuizCatalogSnapshot(snap); }, onWorkspaceError);
 
     const unsubLive = onSnapshot(LIVE_DOC_REF, (snap) => {
+        if (!isCurrentAccount()) return;
         if (snap.exists()) {
             const d = snap.data();
             setLiveSessions(d.sessions || []);
@@ -6851,7 +6924,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
       window.removeEventListener("online", handleForeground);
       window.clearInterval(foregroundHeartbeat);
     };
-  }, [currentUser, userRole]);
+  }, [currentUser, userRole, authChecking, workspaceRetry]);
 
   useEffect(() => {
     if (!loaded || userRole !== "STUDENT" || !currentUser?.email) return;
@@ -7578,10 +7651,13 @@ const applyWorkspaceSnapshot = (snap: any) => {
     syncData(updatePayload);
   };
 
-  const performSyncData = async (newData: any) => {
+  const performSyncData = async (newData: any, expectedEpoch = accountEpochRef.current.epoch) => {
+    const isCurrentWrite = () => !!currentUser && auth.currentUser?.uid === currentUser.uid && accountEpochRef.current.epoch === expectedEpoch && serverWorkspaceReadyRef.current;
+    if (!isCurrentWrite()) return false;
     // CHỐNG "GIẬT" KHI XÓA & ĐỒNG BỘ ĐA THIẾT BỊ:
     lastLocalMutationAtRef.current = Date.now();
     const quizDeleteIds = Array.isArray(newData.__quizDeletedIds) ? newData.__quizDeletedIds.map(String) : [];
+    const deletedStudentIds = userRole === "TEACHER" && Array.isArray(newData.__deletedStudentIds) ? newData.__deletedStudentIds.map(String) : [];
     const deletedHistoryIds = Array.isArray(newData.__deletedHistoryIds) ? newData.__deletedHistoryIds.map(String) : [];
     const deletedScheduleIds = Array.isArray(newData.__deletedScheduleIds) ? newData.__deletedScheduleIds.map(String) : [];
     const deletedTransactionIds = Array.isArray(newData.__deletedTransactionIds) ? newData.__deletedTransactionIds.map(String) : [];
@@ -7621,34 +7697,11 @@ const applyWorkspaceSnapshot = (snap: any) => {
           && !coinOperation && !pendingVocab) return true;
       await runTransaction(db, async (transaction) => {
         const sfDoc = await transaction.get(DB_DOC_REF);
-        if (!sfDoc.exists()) {
-          const initialData = { ...newData };
-          delete initialData.__quizDeletedIds;
-          delete initialData.__quizUpserts;
-          delete initialData.__vocabPending;
-          delete initialData.__coinOperation;
-          delete initialData.__deletedHistoryIds;
-          delete initialData.__deletedScheduleIds;
-          delete initialData.__deletedTransactionIds;
-          delete initialData.__examFolderTombstones;
-          delete initialData.__realExamPackageDeletedIds;
-          if (Array.isArray(initialData.quizzes) && quizDeleteIds.length) {
-            initialData.quizzes = mergeQuizCatalog([], initialData.quizzes, quizDeleteIds);
-            initialData.quizTombstones = quizDeleteIds.slice(-1000);
-          }
-          if (coinOperation) {
-            // Most optimistic writes already carry the updated balance. A retry-only
-            // operation has no students payload and must be applied here once.
-            if (!Array.isArray(newData.students)) {
-              initialData.students = applyCoinOperation(Array.isArray(initialData.students) ? initialData.students : [], coinOperation);
-            }
-            initialData.coinTransactions = [coinOperation];
-          }
-          transaction.set(DB_DOC_REF, JSON.parse(JSON.stringify(initialData)));
-          return;
-        }
+        if (!isCurrentWrite()) throw new Error("Account changed or workspace is not hydrated; write preserved locally.");
+        if (!sfDoc.exists()) throw new Error("WORKSPACE_MISSING: automatic initialization is disabled.");
         
         const serverData = sfDoc.data() || {};
+        if (!workspaceShapeValid(serverData)) throw new Error("WORKSPACE_INVALID: write suspended.");
         const finalUpdate: any = {};
         const serverCoinTransactions = Array.isArray(serverData.coinTransactions) ? serverData.coinTransactions : [];
         const coinAlreadyApplied = !!coinOperation && serverCoinTransactions.some((entry: any) => String(entry?.id || "") === String(coinOperation.id));
@@ -7733,6 +7786,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
           if (key === "__quizUpserts") return;
           if (key === "__vocabPending") return;
           if (key === "__coinOperation") return;
+          if (key === "__deletedStudentIds") return;
           if (key === "__deletedHistoryIds") return;
           if (key === "__deletedScheduleIds") return;
           if (key === "__deletedTransactionIds") return;
@@ -7800,7 +7854,10 @@ const applyWorkspaceSnapshot = (snap: any) => {
             } else if (key === "sharedLinks") {
               finalUpdate.sharedLinks = mergeEntityArray(serverArr, localVal, new Set());
             } else if (key === "students") {
-              finalUpdate[key] = localVal.map((localItem: any) => {
+              const deleted = new Set([...(serverData.deletedStudentIds || []), ...deletedStudentIds]);
+              const studentCandidates = studentMergeCandidates(serverArr, localVal, Array.from(deleted) as string[]);
+              finalUpdate.deletedStudentIds = Array.from(deleted);
+              finalUpdate[key] = studentCandidates.filter((item: any) => item?.id && !deleted.has(String(item.id))).map((localItem: any) => {
                 const serverItem = serverArr.find((s: any) => s.id === localItem.id);
                 if (serverItem) {
                     // CHỐNG MẤT QUÀ (GV ghi cũng KHÔNG được làm bay inventory HV): permanents/reviewedQuizzes
@@ -8016,7 +8073,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
     } finally {
       // Hết ghi: giữ thêm 1 khoảng ngắn để hứng nốt snapshot CŨ còn sót trên đường truyền,
       // tránh data vừa xóa nhấp nháy hiện lại. State local lúc này đã là nguồn đúng.
-      writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
+      if (accountEpochRef.current.epoch === expectedEpoch) writeInFlightRef.current = Math.max(0, writeInFlightRef.current - 1);
       if (writeInFlightRef.current === 0) {
         suppressSnapshotUntilRef.current = Date.now() + 1400;
       }
@@ -8056,8 +8113,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
   const handleLogout = () => {
     sessionConfirmedRef.current = false;   // quên quyền sở hữu phiên -> lần đăng nhập sau sẽ claim lại sạch
     myClaimAtRef.current = 0;
-    localStorage.removeItem("ielts_os_device_session");
-    localStorage.removeItem("ielts_os_session_created_at");
+    try { localStorage.removeItem("ielts_os_device_session"); localStorage.removeItem("ielts_os_session_created_at"); } catch { setStorageWarning(true); }
     signOut(auth);
   };
 
@@ -10040,11 +10096,20 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     driver.inFlight = true;
     try {
       const token = await currentUser.getIdToken();
+      if (auth.currentUser?.uid !== currentUser.uid || aiGenerationDriverRef.current.epoch !== epoch) return;
       const response = await fetch(`${getApiBase()}/api/exam-generation/batches/${encodeURIComponent(batchId)}/advance`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}` },
       });
       const payload = await readApiJson(response);
-      if (!response.ok) throw new Error(String(payload?.detail || payload?.error || 'Could not advance the AI batch.'));
+      if (auth.currentUser?.uid !== currentUser.uid || aiGenerationDriverRef.current.epoch !== epoch) return;
+      if (response.status === 429) {
+        driver.stopped = true;
+        setAiGenerationBatch(current => current ? { ...current } : null);
+        if (aiGenerationPollTimerRef.current) window.clearTimeout(aiGenerationPollTimerRef.current);
+        alert(tx("Batch AI đã tạm dừng do giới hạn xử lý. Dữ liệu đã được giữ; bấm Tiếp tục sau khi quota được khôi phục.", "AI batch paused at the processing limit. Data is preserved; resume after the quota is available."));
+        return;
+      }
+      if (!response.ok) throw new Error(String(payload?.detail?.message || payload?.detail || payload?.error || 'Could not advance the AI batch.'));
       const batch = payload?.batch as AiGenerationBatchState;
       if (batch?.batch_id) acceptAiGenerationBatch(batchId, batch);
       if (payload?.claimed && aiGenerationIsActive(aiGenerationBatchRef.current)) scheduleAiGenerationPoll(batchId, 150);
@@ -10057,6 +10122,13 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     } finally {
       if (aiGenerationDriverRef.current.batchId === batchId && aiGenerationDriverRef.current.epoch === epoch) aiGenerationDriverRef.current.inFlight = false;
     }
+  };
+
+  const resumePausedAiBatch = () => {
+    const batchId = aiGenerationBatchRef.current?.batch_id;
+    if (!batchId || userRole !== "TEACHER") return;
+    aiGenerationDriverRef.current.stopped = false;
+    void driveAiGenerationBatch(batchId);
   };
 
   const finalizeAiDirectBatchUpload = async (batch: AiGenerationBatchState, suppliedToken = "") => {
@@ -10785,7 +10857,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     dnaInFlightRef.current.add(sid);
 
     try {
-      const res = await fetch("/api/analyze_error_dna", {
+      const res = await fetch(`${getApiBase()}/api/analyze_error_dna`, {
         method: "POST",
         headers: await getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -11520,6 +11592,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   const queueWritingDraftSave = (quiz: Quiz, answers: Record<string, any>, immediate = false) => {
     if (!isWritingQuiz(quiz) || isPreview || !currentUser?.email || !writingAttemptIdRef.current) return Promise.resolve(true);
     const revision = ++writingRevisionRef.current;
+    const draftEpoch = accountEpochRef.current.epoch;
+    const draftOwner = currentUser;
     const payload = {
       quizId: quiz.id,
       attemptId: writingAttemptIdRef.current,
@@ -11533,6 +11607,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     try { localStorage.setItem(writingLocalDraftKey(quiz, writingAttemptIdRef.current), JSON.stringify(payload)); } catch {}
     if (writingAutosaveTimerRef.current) window.clearTimeout(writingAutosaveTimerRef.current);
     const persist = async () => {
+      if (accountEpochRef.current.epoch !== draftEpoch || auth.currentUser?.uid !== draftOwner.uid) return false;
       if (!navigator.onLine) { setWritingSaveState("offline"); return false; }
       setWritingSaveState("saving");
       try {
@@ -12261,6 +12336,9 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const syncData = async (newData: any) => {
+    const writeEpoch = accountEpochRef.current.epoch;
+    const writeUid = currentUser?.uid;
+    if (!writeUid || auth.currentUser?.uid !== writeUid || !loaded) return false;
     const now = Date.now();
     lastLocalMutationAtRef.current = now;
     latestOptimisticWorkspaceRef.current = {
@@ -12284,7 +12362,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
     const run = async () => {
       try {
-        const synced = await performSyncData(newData);
+        if (accountEpochRef.current.epoch !== writeEpoch || auth.currentUser?.uid !== writeUid) return false;
+        const synced = await performSyncData(newData, writeEpoch);
         if (synced) {
           writePendingWorkspaceMutations(readPendingWorkspaceMutations().filter(item => item.id !== entry.id));
         }
@@ -12297,6 +12376,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     workspaceSyncChainRef.current = task.then(() => undefined, () => undefined);
     return task;
   };
+
+  syncDataRef.current = syncData;
 
   const stageGiftCatalog = (next: GiftDefinition[]) => {
     setGiftCatalog(normalizeGiftCatalog(next));
@@ -12341,45 +12422,36 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const flushPendingWorkspaceMutations = async () => {
-    if (!navigator.onLine) return;
+    const replayEpoch = accountEpochRef.current.epoch;
+    const replayUid = currentUser?.uid;
+    if (!navigator.onLine || !serverWorkspaceReadyRef.current || !replayUid) return;
     const run = async () => {
       const pending = readPendingWorkspaceMutations();
       if (!pending.length) return;
 
-      // Circuit breaker: discard poison pills exceeding 5 retries or legacy oversized quizzes arrays
-      const validPending = pending.filter(entry => {
-        if ((entry.retryCount || 0) >= 5) {
-          console.warn("Discarding poison pill workspace mutation exceeding retry limit:", entry.id);
-          return false;
-        }
-        if (entry.payload && Array.isArray(entry.payload.quizzes) && entry.payload.quizzes.length > 50) {
-          console.warn("Discarding oversized legacy quizzes payload in workspace queue:", entry.id);
-          return false;
-        }
-        return true;
-      });
+      // Circuit breaker: suspend failed/oversized records, retaining originals for recovery
+      const validPending = pending.filter(entry => mayReplayWorkspaceMutation(entry));
+      // Entries outside the replay window stay on disk for explicit recovery.
 
-      if (validPending.length !== pending.length) {
-        writePendingWorkspaceMutations(validPending);
-      }
 
       for (const entry of validPending) {
+        if (accountEpochRef.current.epoch !== replayEpoch || auth.currentUser?.uid !== replayUid) return;
         if (inFlightMutationIdsRef.current.has(entry.id)) continue;
         inFlightMutationIdsRef.current.add(entry.id);
         try {
-          const synced = await performSyncData(entry.payload);
+          const synced = await performSyncData(entry.payload, replayEpoch);
           if (synced) {
             writePendingWorkspaceMutations(readPendingWorkspaceMutations().filter(item => item.id !== entry.id));
           } else {
             const current = readPendingWorkspaceMutations();
             const updated = current.map(item => item.id === entry.id ? { ...item, retryCount: (item.retryCount || 0) + 1 } : item);
-            writePendingWorkspaceMutations(updated.filter(item => (item.retryCount || 0) < 5));
+            writePendingWorkspaceMutations(updated);
           }
         } catch (err) {
           console.warn("Pending workspace mutation failed:", err);
           const current = readPendingWorkspaceMutations();
           const updated = current.map(item => item.id === entry.id ? { ...item, retryCount: (item.retryCount || 0) + 1 } : item);
-          writePendingWorkspaceMutations(updated.filter(item => (item.retryCount || 0) < 5));
+          writePendingWorkspaceMutations(updated);
         } finally {
           inFlightMutationIdsRef.current.delete(entry.id);
         }
@@ -13265,6 +13337,11 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     );
   }
 
+      if (hydrationError) return <main role="alert" aria-live="assertive" style={{ maxWidth: 640, margin: '12vh auto', padding: 28, fontFamily: 'Inter, sans-serif' }}>
+        <h1 style={{ fontSize: 22 }}>Chưa tải được workspace</h1><p>{hydrationError}</p>
+        <button onClick={() => { setHydrationError(""); setWorkspaceRetry(n => n + 1); }}>Thử kết nối lại</button>
+        {storageWarning && <p>Trình duyệt đang hạn chế lưu trữ. Giữ tab này và liên hệ giáo viên trước khi tải lại.</p>}
+      </main>;
       if (!loaded) return renderBootScreen('sync');
 
   // #7: Lớp phủ hiệu ứng mừng (level-up / band cao) — dùng chung cho mọi màn hình
@@ -27857,6 +27934,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                         <span style={{fontFamily: EB.fMono, fontSize: 11, color: (aiGenerationBatch.results || []).some((item: any) => /FAILED|MANUAL/i.test(String(item.status || ''))) ? C.err : aiGenerationBatch.status === 'COMPLETE' ? C.succ : EB.sub}}>{aiGenerationBatch.status} · {aiGenerationBatch.completedCount || 0}/{aiGenerationBatch.results?.length || 0}{(aiGenerationBatch.results || []).filter((item: any) => /FAILED|MANUAL/i.test(String(item.status || ''))).length ? ` · ${(aiGenerationBatch.results || []).filter((item: any) => /FAILED|MANUAL/i.test(String(item.status || ''))).length} needs review` : ''}</span>
                                         {aiGenerationBatch.upload_kind === 'DIRECT' && (aiGenerationBatch.results || []).some((item: any) => String(item.status || '').toUpperCase() === 'STAGING') && <button type="button" disabled={aiGenerationBusy} onClick={verifyPendingAiDirectUpload} title="Verify files after an interrupted browser upload." style={{padding: '4px 7px', border: `1px solid ${EB.line}`, borderRadius: 2, background: EB.sheet, color: EB.ink, fontFamily: EB.fMono, fontSize: 10, fontWeight: 700, cursor: aiGenerationBusy ? 'wait' : 'pointer', opacity: aiGenerationBusy ? .6 : 1}}>Verify upload</button>}
                                         {aiGenerationCanRetry(aiGenerationBatch) && <button type="button" disabled={aiGenerationBusy} onClick={retryAiGenerationBatch} title="Retry only temporary provider failures and resume from the last checkpoint." style={{padding: '4px 7px', border: `1px solid ${EB.line}`, borderRadius: 2, background: EB.sheet, color: EB.ink, fontFamily: EB.fMono, fontSize: 10, fontWeight: 700, cursor: aiGenerationBusy ? 'wait' : 'pointer', opacity: aiGenerationBusy ? .6 : 1}}>Retry transient</button>}
+                                        {aiGenerationDriverRef.current.stopped && <button type="button" onClick={resumePausedAiBatch} style={{padding: '4px 7px', border: `1px solid ${EB.line}`, background: '#fff', fontSize: 11}}>Tiếp tục / Resume</button>}
                                         {aiGenerationCanReprocess(aiGenerationBatch) && <button type="button" disabled={aiGenerationBusy} onClick={reprocessAiGenerationBatch} title="Rebuild failed files created by an older pipeline using their stored source DOCX." style={{padding: '4px 7px', border: `1px solid ${EB.line}`, borderRadius: 2, background: EB.ink, color: '#fff', fontFamily: EB.fMono, fontSize: 10, fontWeight: 700, cursor: aiGenerationBusy ? 'wait' : 'pointer', opacity: aiGenerationBusy ? .6 : 1}}>Reprocess latest</button>}
                                         {!aiGenerationIsActive(aiGenerationBatch) && (
                                             <button type="button" onClick={dismissAiGenerationBatch} title="Dismiss completed or failed batch banner" style={{padding: '4px 8px', border: `1px solid ${EB.line}`, borderRadius: 6, background: 'transparent', color: EB.sub, fontFamily: EB.fLabel, fontSize: 11, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4}}>
@@ -29904,7 +29982,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                           </button>
                           {headerIconBtn('pin', () => { const nx = students.map(x => x.id === profile.id ? { ...x, isPinned: !x.isPinned } : x); setStudents(nx); syncData({ students: nx }); }, t('tip_pin_student'))}
                           {headerIconBtn('edit', () => { setEditStId(profile.id); setNewSt({ ...profile }); setShowAddStudent(true); }, t('common_edit'))}
-                          {headerIconBtn('trash', () => { if (confirm(tx(`Xóa học viên ${profile.name}?`, `Delete student ${profile.name}?`))) { const nx = students.filter(x => x && x.id !== profile.id); setStudents(nx as Student[]); syncData({ students: nx }); setProfileId(null); } }, t('common_delete'), true)}
+                          {headerIconBtn('trash', () => { if (confirm(tx(`Xóa học viên ${profile.name}?`, `Delete student ${profile.name}?`))) { const nx = students.filter(x => x && x.id !== profile.id); setStudents(nx as Student[]); syncData({ students: nx, __deletedStudentIds: [profile.id] }); setProfileId(null); } }, t('common_delete'), true)}
                         </div>
                       </div>
 

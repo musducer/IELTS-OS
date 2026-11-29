@@ -1,0 +1,38 @@
+// Staged target schema. DO NOT select in firebase.json before the student API/client
+// migration and staging acceptance described in docs/audit/SECURITY_MIGRATION.md.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function teacher() { return signedIn() && request.auth.token.get('teacher', false) == true; }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    match /ielts_workspace/{workspaceId} {
+      allow read, write: if teacher();
+      match /{document=**} { allow read, write: if teacher(); }
+    }
+    match /ielts_private_exams/{examId} { allow read, write: if teacher(); }
+    match /ielts_students/{uid} {
+      allow read: if owner(uid) || teacher();
+      allow write: if teacher(); // scores/rewards/profile updates require trusted server commands.
+      match /exam_content/{examId} {
+        allow read: if owner(uid) || teacher();
+        allow write: if teacher();
+      }
+      match /writingDrafts/{draftId} {
+        allow read: if owner(uid) || teacher();
+        allow create: if owner(uid) && request.resource.data.ownerUid == uid
+          && request.resource.data.keys().hasOnly(['ownerUid','ownerEmail','quizId','attemptId','answers','revision','updatedAt','expiresAt','submitted']);
+        allow update: if owner(uid) && resource.data.ownerUid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answers','revision','updatedAt','expiresAt','submitted']);
+        allow delete: if owner(uid) || teacher();
+      }
+      match /cards/{cardId} {
+        allow read: if owner(uid) || teacher();
+        allow create: if owner(uid) && request.resource.data.ownerUid == uid;
+        allow update: if owner(uid) && resource.data.ownerUid == uid && request.resource.data.ownerUid == uid;
+        allow delete: if owner(uid) || teacher();
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

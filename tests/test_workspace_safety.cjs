@@ -1,0 +1,17 @@
+const fs = require('fs');
+const ts = require('typescript');
+const assert = require('node:assert/strict');
+const out = { exports: {} };
+const source = fs.readFileSync(require('path').join(__dirname, '../src/workspaceSafety.ts'), 'utf8');
+new Function('module', 'exports', ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(out, out.exports);
+const { workspaceShapeValid: valid, mayReplayWorkspaceMutation: replay } = out.exports;
+assert.equal(valid({students: []}), true);
+assert.equal(valid({students: [], deletedStudentIds: ['a']}), true);
+assert.equal(valid({students: [], deletedStudentIds: {a: true}}), false);
+assert.equal(valid({students: [], deletedStudentIds: [{id: 'a'}]}), false);
+const now = Date.now();
+assert.equal(replay({createdAt: now, payload: {students: []}}, now), true);
+assert.equal(replay({createdAt: now - 25*3600000, payload: {students: []}}, now), false);
+assert.equal(replay({payload: {students: []}}, now), false);
+assert.equal(replay({createdAt: now, retryCount: 5, payload: {}}, now), false);
+console.log('PASS: workspace shape and non-destructive replay eligibility');

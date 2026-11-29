@@ -1,5 +1,14 @@
 # IELTS OS: DOCX Formatter Playbook
 
+## Runtime hardening — 2026-11-28
+
+API upload/OCR/transcription nay bắt buộc Firebase token; teacher quyền từ verified custom claim hoặc allow-list server, không suy ra từ domain. Backend thiếu Admin config trả 503 thay vì chạy public. Kiểm auth/role trước multipart parsing; single DOCX và supplement giữ cap file cấu hình, batch có cap tổng theo số file, scan có bounded read 100 MiB/file mặc định (`MAX_SCAN_UPLOAD_BYTES`). Không gửi audio lớn qua function; giữ signed Storage ticket flow.
+
+Quota API dùng Firestore request-unit budgets; raw generation chỉ reserve sau khi claim việc, không tính phí poll/no-op hoặc lease resume cùng workflow. Quota hết thì giữ checkpoint và pause; không bỏ schema/grounding/media/parser gates để vượt lỗi. Runtime dependency lấy từ requirements + constraints lock. Fixtures test được sửa cho đúng paragraph/text fidelity và mock DNS/transport; không nới production source coverage để làm test xanh.
+
+Target UID rules/migration chưa kích hoạt; xem [security migration](docs/audit/SECURITY_MIGRATION.md). Các mục lịch sử bên dưới không thay thế hợp đồng runtime hiện tại.
+
+
 ## Batch DOCX import
 
 Use `POST /api/upload_docx_batch` with repeated `files` form fields to parse up to 20 DOCX files.

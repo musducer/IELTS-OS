@@ -17,3 +17,7 @@ skills/
 _vol9_test11_render/
 tests/
 *.docx
+
+# Local, ignored metadata is not the production runtime contract.
+api/pyproject.toml
+api/uv.lock

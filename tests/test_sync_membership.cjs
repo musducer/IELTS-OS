@@ -1,0 +1,18 @@
+const fs = require('fs');
+const path = require('path');
+const ts = require('typescript');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(path.join(__dirname, '../src/syncSafety.ts'), 'utf8');
+const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const out = { exports: {} };
+new Function('module', 'exports', js)(out, out.exports);
+const merge = out.exports.studentMergeCandidates;
+const server = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+assert.deepEqual(merge(server, [], []).map(x => x.id), ['a', 'b']);
+assert.deepEqual(merge(server, [{ id: 'a', name: 'Updated' }], []).map(x => x.id), ['a', 'b']);
+assert.equal(merge(server, [{ id: 'a', name: 'Updated' }], [])[0].name, 'Updated');
+assert.deepEqual(merge(server, [{ id: 'a' }], ['b']).map(x => x.id), ['a']);
+assert.deepEqual(merge(server, [{ id: 'b' }], ['b']).map(x => x.id), ['a']);
+assert.deepEqual(merge(server, [{ id: 'c' }], []).map(x => x.id), ['a', 'b', 'c']);
+assert.equal(server.length, 2);
+console.log('PASS: empty/stale payload, concurrent create, explicit delete, stale resurrection, immutability');

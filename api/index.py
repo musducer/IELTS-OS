@@ -26,6 +26,13 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+try:
+    from api.usage_budget import reserve_daily_units, request_units, BudgetExceeded
+    from api.request_limits import RequestLimitsMiddleware
+except ImportError:
+    from usage_budget import reserve_daily_units, request_units, BudgetExceeded
+    from request_limits import RequestLimitsMiddleware
+
 logger = logging.getLogger("ielts-os")
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, Body, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,6 +60,12 @@ except ImportError:  # Local DOCX work must not require production credentials.
     firebase_firestore = None
     firebase_storage = None
 
+def _redact_exception(error):
+    text = str(error)
+    text = re.sub(r"(?i)([?&](?:key|api_key|token|access_token)=)[^&\s\"']+", r"\1[REDACTED]", text)
+    return re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~-]+", r"\1[REDACTED]", text)[:1000]
+
+
 _DEFAULT_ALLOWED_ORIGINS = (
     "https://ielts-os-sandy.vercel.app,https://ielts-os.vercel.app,"
     "http://localhost:3000,http://localhost:5173,http://localhost:5174"
@@ -77,6 +90,7 @@ def _bounded_env_int(name: str, default: int, minimum: int, maximum: int) -> int
 MAX_DOCX_UPLOAD_BYTES = _bounded_env_int("MAX_DOCX_UPLOAD_BYTES", 100 * 1024 * 1024, 1, 512 * 1024 * 1024)
 MAX_DOCX_UNCOMPRESSED_BYTES = _bounded_env_int("MAX_DOCX_UNCOMPRESSED_BYTES", 250 * 1024 * 1024, 1, 1024 * 1024 * 1024)
 MAX_DOCX_ZIP_MEMBERS = 5000
+MAX_SCAN_UPLOAD_BYTES = _bounded_env_int("MAX_SCAN_UPLOAD_BYTES", 100 * 1024 * 1024, 1024, 512 * 1024 * 1024)
 MAX_DOCX_BATCH_FILES = 20
 MAX_AUDIO_UPLOAD_BYTES = _bounded_env_int("MAX_AUDIO_UPLOAD_BYTES", 512 * 1024 * 1024, 1, 1024 * 1024 * 1024)
 # Groq's Whisper endpoint rejects a multipart audio body at roughly 25 MiB. Keep
@@ -133,21 +147,19 @@ app = FastAPI(
     docs_url="/api/docs" if ENABLE_API_DOCS else None,
     openapi_url="/api/openapi.json" if ENABLE_API_DOCS else None,
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(ALLOWED_ORIGINS),
-    allow_origin_regex=r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$",
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Range", "Accept"],
-)
+app.add_middleware(RequestLimitsMiddleware,
+    json_limit=_bounded_env_int("MAX_JSON_REQUEST_BYTES", 2 * 1024 * 1024, 1024, 32 * 1024 * 1024),
+    upload_limit=MAX_DOCX_UPLOAD_BYTES + 1024 * 1024,
+    batch_limit=MAX_DOCX_UPLOAD_BYTES * MAX_DOCX_BATCH_FILES + 1024 * 1024,
+    raw_limit=20 * 20 * 1024 * 1024 + 1024 * 1024,
+    scan_limit=MAX_SCAN_UPLOAD_BYTES * 5 + 1024 * 1024)
+
 
 
 @app.exception_handler(Exception)
 async def unexpected_api_error(request: Request, exc: Exception):
     """Keep API failures JSON-shaped so the client can show a useful recovery message."""
-    print(f"Unhandled API error for {request.url.path}: {exc}")
-    traceback.print_exc()
+    logger.error("Unhandled API error path=%s type=%s", request.url.path, type(exc).__name__)
     return JSONResponse(status_code=500, content={
         "success": False,
         "error": "Máy chủ AI gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau ít phút.",
@@ -291,7 +303,7 @@ def _is_teacher_email(email: str) -> bool:
     if not clean:
         return False
     allowed = _exam_manager_emails()
-    return clean.endswith("@ielts.os") or clean in allowed
+    return clean in allowed
 
 
 def _require_exam_manager(request: Request) -> Dict[str, Any]:
@@ -312,7 +324,7 @@ def _require_exam_manager(request: Request) -> Dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired teacher token.") from exc
     email = str(claims.get("email") or "").strip().lower()
-    if not (email.endswith("@ielts.os") or (allowed and email in allowed)):
+    if not (claims.get("teacher") is True or email in allowed):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account cannot manage assessments.")
     return {"uid": str(claims.get("uid") or ""), "email": email}
 
@@ -354,48 +366,92 @@ def _verify_api_request_guard(
     if request is None or not hasattr(request, "headers"):
         return {"uid": "internal", "email": "teacher@ielts.os"}
 
-    headers = request.headers
-    forwarded = str(headers.get("x-forwarded-for") or "").split(",", 1)[0].strip()
-    client_host = getattr(getattr(request, "client", None), "host", "") or ""
-    client_ip = forwarded or client_host or "unknown"
-
-    now = time.time()
-    bucket_key = f"{rate_bucket}:{client_ip}"
-    with _RATE_LIMIT_LOCK:
-        window = [ts for ts in _RATE_LIMIT_BUCKETS.get(bucket_key, []) if now - ts < 60.0]
-        if len(window) >= max_per_minute:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many requests. Please wait a moment and try again.",
-            )
-        window.append(now)
-        _RATE_LIMIT_BUCKETS[bucket_key] = window
-
-    raw_origin = str(headers.get("origin") or headers.get("Origin") or "").strip()
+    raw_origin = str(request.headers.get("origin") or "").strip()
     if raw_origin and not _is_trusted_request_origin(request):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Untrusted request origin.")
+        raise HTTPException(status_code=403, detail="Untrusted request origin.")
+    authorization = str(request.headers.get("Authorization") or "")
+    if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+        raise HTTPException(status_code=401, detail="A Firebase ID token is required.")
+    if not firebase_auth or not os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip():
+        raise HTTPException(status_code=503, detail="Firebase Admin authentication is not configured.")
+    try:
+        _firebase_admin_app()
+        claims = firebase_auth.verify_id_token(authorization[7:].strip(), check_revoked=True)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired authentication token.") from exc
+    uid = str(claims.get("uid") or claims.get("sub") or "")
+    email = str(claims.get("email") or "").strip().lower()
+    if not uid:
+        raise HTTPException(status_code=401, detail="A Firebase user identity is required.")
+    if teacher_only and not (claims.get("teacher") is True or _is_teacher_email(email)):
+        raise HTTPException(status_code=403, detail="Teacher account is required.")
+    # Verified UID, never a client-supplied X-Forwarded-For, identifies the caller.
+    now = time.time()
+    bucket_key = f"{rate_bucket}:{uid}"
+    with _RATE_LIMIT_LOCK:
+        window = [ts for ts in _RATE_LIMIT_BUCKETS.get(bucket_key, []) if now - ts < 60]
+        if len(window) >= max_per_minute:
+            raise HTTPException(status_code=429, detail="Too many requests. Please wait a moment.")
+        _RATE_LIMIT_BUCKETS[bucket_key] = [*window, now]
+        if len(_RATE_LIMIT_BUCKETS) > 10000:
+            stale = [key for key, values in _RATE_LIMIT_BUCKETS.items() if not values or values[-1] < now - 60]
+            for key in stale:
+                _RATE_LIMIT_BUCKETS.pop(key, None)
+    return {"uid": uid, "email": email}
 
-    token = str(headers.get("Authorization") or "").removeprefix("Bearer ").strip()
-    has_firebase_creds = bool(os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip() and firebase_auth)
 
-    if token and has_firebase_creds:
+def _reserve_request_budget(request, uid):
+    units = request_units(request.url.path)
+    if not units or getattr(request.state, "budget_reserved", False):
+        return
+    try:
+        reserve_daily_units(_firebase_admin_firestore_client(), _run_firestore_transaction, uid, units,
+            user_limit=_bounded_env_int("AI_DAILY_USER_UNITS", 500, 1, 100000),
+            global_limit=_bounded_env_int("AI_DAILY_GLOBAL_UNITS", 20000, 1, 1000000))
+    except BudgetExceeded as exc:
+        raise HTTPException(status_code=429, detail="Daily AI budget reached. Please contact your teacher.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="AI budget verification is temporarily unavailable.") from exc
+    request.state.budget_reserved = True
+
+
+def _reserve_generation_budget(actor, batch_id, claim):
+    row = claim.get("row") or {}
+    reservation = f"{batch_id}:{claim.get('row_id')}:{int(row.get('billing_generation') or 0)}"
+    try:
+        reserve_daily_units(_firebase_admin_firestore_client(), _run_firestore_transaction,
+            str(actor.get("uid") or ""), 25, reservation_id=reservation,
+            user_limit=_bounded_env_int("AI_DAILY_USER_UNITS", 500, 1, 100000),
+            global_limit=_bounded_env_int("AI_DAILY_GLOBAL_UNITS", 20000, 1, 1000000))
+    except BudgetExceeded as exc:
+        raise HTTPException(status_code=429, detail={"code": "AI_BUDGET_EXHAUSTED", "message": "Daily AI budget reached; the batch is paused without losing its checkpoint."}) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="AI budget verification is temporarily unavailable.") from exc
+
+
+@app.middleware("http")
+async def authenticate_before_parsing(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
         try:
-            _firebase_admin_app()
-            claims = firebase_auth.verify_id_token(token, check_revoked=False)
-            email = str(claims.get("email") or "").strip().lower()
-            if teacher_only and not _is_teacher_email(email):
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Teacher account is required.")
-            return {"uid": str(claims.get("uid") or ""), "email": email}
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired authentication token.") from exc
+            path = request.url.path
+            teacher_only = (path.startswith(("/api/upload_docx", "/api/exam-generation/", "/api/exam-audio/uploads", "/api/exams/bulk/"))
+                            or path in {"/api/scan_exam_page", "/api/ai_transcribe"})
+            identity = await asyncio.to_thread(_verify_api_request_guard, request, teacher_only=teacher_only, rate_bucket="request", max_per_minute=120)
+            await asyncio.to_thread(_reserve_request_budget, request, identity["uid"])
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    return await call_next(request)
 
-    if not _is_trusted_request_origin(request) and not token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication token or trusted app origin is required.")
 
-    return {"uid": "session", "email": ""}
-
+# CORS is outermost, including early auth/limit error responses.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(ALLOWED_ORIGINS),
+    allow_origin_regex=r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Range", "Accept"],
+)
 
 _BLOCKED_SSRF_HOSTS = {
     "localhost",
@@ -454,7 +510,7 @@ def _validate_safe_external_url(raw_url: str) -> str:
 
     # Resolve DNS and verify all resolved IPs are public
     try:
-        addr_info = sockevt.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        addr_info = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
         if host.endswith((".test", ".example", ".example.com", ".example.org", ".example.net")):
             return url
@@ -2397,7 +2453,7 @@ async def upload_docx(
     except HTTPException:
         raise
     except DocxImportValidationError as exc:
-        return {"success": False, "error": str(exc)}
+        return {"success": False, "error": _redact_exception(exc)}
     except Exception as e:
         print(f"DOCX parse failed: {e}")
         traceback.print_exc()
@@ -2436,7 +2492,7 @@ async def upload_docx_batch(
         except HTTPException as exc:
             results.append({"index": index, "filename": filename, "success": False, "error": str(exc.detail)})
         except DocxImportValidationError as exc:
-            results.append({"index": index, "filename": filename, "success": False, "error": str(exc)})
+            results.append({"index": index, "filename": filename, "success": False, "error": _redact_exception(exc)})
         except Exception as exc:
             print(f"DOCX batch parse failed for {filename}: {exc}")
             traceback.print_exc()
@@ -2510,7 +2566,7 @@ def _cloud_vision_document_ocr(image_bytes: bytes, timeout_s: float = 30.0) -> T
         full_text = ((first.get("fullTextAnnotation") or {}).get("text") or "").strip()
         return (full_text, "") if full_text else ("", "NO_TEXT_DETECTED")
     except Exception as exc:
-        return "", f"VISION_ERROR: {str(exc)}"
+        return "", f"VISION_ERROR: {_redact_exception(exc)}"
 
 
 @app.post("/api/scan_exam_page")
@@ -2531,7 +2587,9 @@ async def scan_exam_page(
     inline_parts: List[Dict[str, Any]] = []
 
     for file in files:
-        raw_bytes = await file.read()
+        raw_bytes = await file.read(MAX_SCAN_UPLOAD_BYTES + 1)
+        if len(raw_bytes) > MAX_SCAN_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Exam scan exceeds the configured size limit.")
         if not raw_bytes:
             continue
         filename = str(file.filename or "").lower()
@@ -2731,7 +2789,7 @@ def _public_exam_batch(store: Any, batch: Dict[str, Any]) -> Dict[str, Any]:
 
 def _durable_upload_failure(exc: Exception) -> Tuple[str, str]:
     """Return a safe, actionable row-level diagnosis without exposing cloud paths."""
-    detail = str(exc).lower()
+    detail = _redact_exception(exc).lower()
     if "specified bucket does not exist" in detail or ("bucket" in detail and "not found" in detail):
         return "Firebase Storage is not provisioned for the configured bucket.", "STORAGE_BUCKET_NOT_FOUND"
     if "permission" in detail or "forbidden" in detail or "403" in detail:
@@ -3050,7 +3108,7 @@ def _run_durable_exam_generation_file(store: Any, batch_id: str, worker_id: str,
                     result.publish_error = "Catalog import or managed-media publication failed; the generated DOCX remains unpublished."
                     result.progress = {**dict(result.progress or {}), "stage": "MANUAL_REVIEW"}
                     result.issues = list(result.issues or []) + [{
-                        "severity": "FAIL", "code": "CATALOG_OR_MEDIA", "message": str(exc),
+                        "severity": "FAIL", "code": "CATALOG_OR_MEDIA", "message": _redact_exception(exc),
                     }]
             payload = result.to_dict()
             payload["batch_id"] = claim["batch_id"]
@@ -3082,7 +3140,7 @@ def _run_durable_exam_generation_file(store: Any, batch_id: str, worker_id: str,
         traceback.print_exc()
         diagnostic_blob = ""
         try:
-            diagnostic_blob = store.upload_json(claim["batch_id"], job_id, "worker-failure", {"error": str(exc)})
+            diagnostic_blob = store.upload_json(claim["batch_id"], job_id, "worker-failure", {"error": _redact_exception(exc)})
             store.put_job(job_id, {"batch_id": claim["batch_id"], "status": "FAILED", "issues_blob": diagnostic_blob})
         except Exception:
             pass
@@ -3113,7 +3171,7 @@ async def create_direct_exam_generation_batch(request: Request, payload: Dict[st
     try:
         batch_id = _safe_idempotency_key(payload.get("idempotency_key"))
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_redact_exception(exc)) from exc
     origin = _trusted_direct_upload_origin(request)
     fingerprint = _direct_upload_fingerprint(files, delivery_mode, publication_policy)
     try:
@@ -3413,7 +3471,7 @@ async def create_exam_generation_batch(
     except HTTPException:
         raise
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     except Exception as exc:
         print(f"Could not create durable raw DOCX batch: {exc}")
         traceback.print_exc()
@@ -3423,7 +3481,7 @@ async def create_exam_generation_batch(
 @app.post("/api/exam-generation/batches/{batch_id}/advance")
 async def advance_exam_generation_batch(batch_id: str, request: Request, background_tasks: BackgroundTasks):
     """Claim one durable file and start a best-effort worker; leases make every retry safe."""
-    _require_exam_manager(request)
+    actor = _require_exam_manager(request)
     if not re.fullmatch(r"[A-Za-z0-9_-]{12,160}", batch_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found.")
     try:
@@ -3436,13 +3494,20 @@ async def advance_exam_generation_batch(batch_id: str, request: Request, backgro
         claim = await asyncio.to_thread(store.claim_next_file, worker_id, wanted_batch_id=batch_id, max_active_workers=2, lease_ms=lease_ms)
         claimed = bool(claim)
         if claim:
+            try:
+                await asyncio.to_thread(_reserve_generation_budget, actor, batch_id, claim)
+            except HTTPException:
+                await asyncio.to_thread(store.complete_file, batch_id, str(claim.get("row_id") or ""), worker_id, {
+                    "status": "QUEUED", "progress": {"stage": "BUDGET_WAIT"},
+                })
+                raise
             background_tasks.add_task(_run_durable_exam_generation_file, store, batch_id, worker_id, claim)
         batch = await asyncio.to_thread(store.load_batch, batch_id)
         return {"success": True, "claimed": claimed, "batch": _public_exam_batch(store, batch or existing)}
     except HTTPException:
         raise
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     except Exception as exc:
         if _is_firestore_transaction_contention(exc):
             current = await asyncio.to_thread(store.load_batch, batch_id)
@@ -3469,7 +3534,7 @@ async def retry_exam_generation_batch(batch_id: str, request: Request):
     except HTTPException:
         raise
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     except Exception as exc:
         print(f"Could not retry durable raw DOCX batch {batch_id}: {exc}")
         traceback.print_exc()
@@ -3485,7 +3550,7 @@ async def get_exam_generation_batch(batch_id: str, request: Request):
         store = _firebase_exam_generation_store()
         batch = await asyncio.to_thread(store.load_batch, batch_id)
     except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     if not batch:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found.")
     return {"success": True, "batch": _public_exam_batch(store, batch)}
@@ -3741,7 +3806,7 @@ async def create_exam_audio_upload(request: Request, payload: Dict[str, Any] = B
         bucket = await asyncio.to_thread(_firebase_audio_bucket)
         await asyncio.to_thread(_ensure_audio_upload_cors, bucket)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_redact_exception(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Managed audio Storage is unavailable.") from exc
 
@@ -3845,7 +3910,7 @@ async def complete_exam_audio_upload(upload_id: str, request: Request, payload: 
         blob.cache_control = "public, max-age=31536000, s-maxage=31536000, immutable"
         await asyncio.to_thread(blob.patch)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_redact_exception(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Could not verify the uploaded audio. Retry the completion step safely.") from exc
 
@@ -4005,7 +4070,7 @@ def _oai_chat_once(base_url, api_key, model, sys_prompt, user_prompt, max_tokens
         except _requests.Timeout:
             return "", "PROVIDER_TIMEOUT"
         except Exception as e:
-            return "", f"{model} -> {str(e)}"
+            return "", f"{model} -> {_redact_exception(e)}"
 
     import json as _json
     import urllib.request as _urlreq
@@ -4059,7 +4124,7 @@ def _oai_chat_once(base_url, api_key, model, sys_prompt, user_prompt, max_tokens
             return "", "PROVIDER_UNAVAILABLE"
         return "", f"{model} -> {e.code}: {detail}"
     except Exception as e:
-        return "", f"{model} -> {str(e)}"
+        return "", f"{model} -> {_redact_exception(e)}"
 
 
 def _openai_responses_once(api_key, model, sys_prompt, user_prompt, max_tokens, reasoning_effort,
@@ -4111,7 +4176,7 @@ def _openai_responses_once(api_key, model, sys_prompt, user_prompt, max_tokens, 
             return "", "AUTH"
         return "", f"{model} -> {e.code}: {detail}"
     except Exception as e:
-        return "", f"{model} -> {str(e)}"
+        return "", f"{model} -> {_redact_exception(e)}"
 
 
 def _gemini_chat_once(api_key, model, sys_prompt, user_prompt, max_tokens, temperature, json_mode, timeout_s=12, image_inputs=None, thinking_budget: int = 0, image_part: Optional[Dict[str, str]] = None):
@@ -4215,7 +4280,7 @@ def _gemini_chat_once(api_key, model, sys_prompt, user_prompt, max_tokens, tempe
         except _requests.Timeout:
             return "", "PROVIDER_TIMEOUT"
         except Exception as e:
-            return "", f"gemini {model} -> {str(e)}"
+            return "", f"gemini {model} -> {_redact_exception(e)}"
 
     import json as _json
     import urllib.request as _urlreq
@@ -4280,7 +4345,7 @@ def _gemini_chat_once(api_key, model, sys_prompt, user_prompt, max_tokens, tempe
             return "", "PROVIDER_UNAVAILABLE"
         return "", f"gemini {model} -> {e.code}: {detail}"
     except Exception as e:
-        return "", f"gemini {model} -> {str(e)}"
+        return "", f"gemini {model} -> {_redact_exception(e)}"
 
 
 def _vertex_gemini_generate(
@@ -4383,7 +4448,7 @@ def _vertex_gemini_generate(
             return "", "AUTH"
         return "", f"vertex {model} -> {exc.code}: {detail}"
     except Exception as exc:
-        return "", f"vertex {model} -> {str(exc)}"
+        return "", f"vertex {model} -> {_redact_exception(exc)}"
 
 
 def _groq_chat(
@@ -7699,13 +7764,13 @@ def _download_external_audio_to_file(audio_url: Any, destination_path: str) -> T
         return total_bytes, mime or "audio/mpeg", ""
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", None)
-        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(exc).casefold():
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in _redact_exception(exc).casefold():
             return 0, "", "EXTERNAL_AUDIO_TIMEOUT"
         return 0, "", "EXTERNAL_AUDIO_DOWNLOAD_FAILED"
     except (TimeoutError, socket.timeout):
         return 0, "", "EXTERNAL_AUDIO_TIMEOUT"
     except Exception as exc:
-        if "timed out" in str(exc).casefold():
+        if "timed out" in _redact_exception(exc).casefold():
             return 0, "", "EXTERNAL_AUDIO_TIMEOUT"
         return 0, "", "EXTERNAL_AUDIO_DOWNLOAD_FAILED"
 
@@ -7730,13 +7795,13 @@ def _download_external_audio_bytes(audio_url: Any) -> Tuple[bytes, str, str]:
             mime = _external_audio_mime(download_url, response.headers.get("Content-Type"))
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", None)
-        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(exc).casefold():
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in _redact_exception(exc).casefold():
             return b"", "", "EXTERNAL_AUDIO_TIMEOUT"
         return b"", "", "EXTERNAL_AUDIO_DOWNLOAD_FAILED"
     except (TimeoutError, socket.timeout):
         return b"", "", "EXTERNAL_AUDIO_TIMEOUT"
     except Exception as exc:
-        if "timed out" in str(exc).casefold():
+        if "timed out" in _redact_exception(exc).casefold():
             return b"", "", "EXTERNAL_AUDIO_TIMEOUT"
         return b"", "", "EXTERNAL_AUDIO_DOWNLOAD_FAILED"
     if not raw:
@@ -8052,7 +8117,7 @@ def _transcribe_audio_file_chunks(source_path: str, verified: Dict[str, Any], la
             except subprocess.TimeoutExpired:
                 return index, "", "AUDIO_CHUNK_TRANSCODE_TIMEOUT", False
             except RuntimeError as exc:
-                return index, "", str(exc), False
+                return index, "", _redact_exception(exc), False
             except Exception:
                 return index, "", "AUDIO_CHUNK_WORKER_FAILED", False
             finally:
@@ -8634,7 +8699,7 @@ async def proxy_image_to_base64(url: str, request: Request = None):
     try:
         _validate_safe_external_url(target_url)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_redact_exception(exc)) from exc
 
     def _fetch_image(u: str) -> tuple[bytes, str]:
         req = urllib.request.Request(
@@ -8662,12 +8727,12 @@ async def proxy_image_to_base64(url: str, request: Request = None):
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail=_redact_exception(exc),
         ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to fetch image: {str(exc)}",
+            detail=f"Failed to fetch image: {_redact_exception(exc)}",
         ) from exc
 
 
@@ -8682,7 +8747,7 @@ async def bulk_exam_mode(request: Request, payload: Dict[str, Any] = Body(...)):
         key = _safe_idempotency_key(payload.get("idempotency_key"))
         database = _firebase_admin_firestore_client()
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     fingerprint = json.dumps({"action": "mode", "exam_ids": [str(item) for item in exam_ids], "mode": mode}, sort_keys=True)
     replay = _claim_bulk_operation(database, key, fingerprint, actor)
     if replay is not None:
@@ -8704,7 +8769,7 @@ async def bulk_exam_publish(request: Request, payload: Dict[str, Any] = Body(...
         key = _safe_idempotency_key(payload.get("idempotency_key"))
         database = _firebase_admin_firestore_client()
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
     action = "publish" if publish else "unpublish"
     fingerprint = json.dumps({"action": action, "exam_ids": [str(item) for item in exam_ids]}, sort_keys=True)
     replay = _claim_bulk_operation(database, key, fingerprint, actor)
@@ -8760,7 +8825,7 @@ async def cleanup_expired_attempts(request: Request):
             "checkedAt": now_epoch,
         }
     except RuntimeError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_redact_exception(exc)) from exc
 
 
 @app.get("/api/health")

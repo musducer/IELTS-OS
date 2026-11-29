@@ -1,4 +1,1 @@
-fastapi
-python-docx
-python-multipart
-firebase-admin
+-r api/requirements.txt

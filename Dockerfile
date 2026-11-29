@@ -15,8 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install python dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt uvicorn[standard] imageio-ffmpeg
+COPY requirements.lock ./requirements.lock
+COPY api/requirements.txt ./api/requirements.txt
+COPY requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt uvicorn[standard]==0.47.0
 
 # Copy application code
 COPY api ./api

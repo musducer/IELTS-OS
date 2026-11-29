@@ -689,6 +689,7 @@ class DurableExamGenerationStore:
                 if not _retryable_row(row):
                     continue
                 history = _attempt_history(row, now, "TRANSIENT_RETRY")
+                row["billing_generation"] = int(row.get("billing_generation") or 0) + 1
                 row.update({
                     "status": "QUEUED",
                     "job_id": uuid.uuid4().hex,
@@ -749,6 +750,7 @@ class DurableExamGenerationStore:
                 if str(row.get("pipeline_version") or "") == pipeline_version:
                     continue
                 history = _attempt_history(row, now, "REPROCESS_LATEST", actor)
+                row["billing_generation"] = int(row.get("billing_generation") or 0) + 1
                 row.update({
                     "status": "QUEUED", "job_id": uuid.uuid4().hex, "docx_job_id": "",
                     "pipeline_version": pipeline_version, "question_count": 0, "solved_count": 0,

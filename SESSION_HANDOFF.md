@@ -1,5 +1,16 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Runtime/data hardening — 2026-11-28 (local, chưa deploy)
+
+- Sửa source of truth trong template/split; regenerate App.tsx. Student membership giữ server-only IDs, delete mang `__deletedStudentIds`; active legacy rules bảo vệ `deletedStudentIds` và `quizCatalogMigrated`. Không coi đây là hoàn tất UID authorization.
+- Auth epoch reset account data, exam package/gate và batch driver. Workspace chỉ cho write sau confirmed server snapshot; missing/malformed/error thu hồi readiness, transaction kiểm shape lần nữa. Foreground/dedicated retries dùng ref mới; replay kiểm UID/epoch sau await trước đổi UI/ack.
+- Journal hết hạn hoặc retry quá ngưỡng giữ trên disk, không auto replay. Catalog migration đọc root trong transaction, chỉ tạo exam doc chưa tồn tại, giữ nguyên legacy blob; không chạy từ cache.
+- Strict API token/revocation + teacher claim/allow-list, CORS cho cả lỗi auth. Size caps theo route và scan bounded read; paid routes có shared Firestore budget. Batch charge chỉ sau claim, reservation theo workflow không tính lại do đổi lease/ngày/người quản lý; explicit retry/reprocess có billing generation mới. 429 dừng driver, có Resume.
+- `scripts/build.mjs` chọn Python đa nền tảng; WritingFeedback lazy-loaded. Runtime/test dependencies được pin, Docker và Vercel ignore thống nhất với requirements thay vì metadata local bị ignore.
+- Không deploy, không chạy security migration hoặc restore/cloud smoke. Chưa có staging theo xác nhận người dùng; trạng thái và giới hạn ở `docs/audit/REMEDIATION_STATUS.md`.
+- Trước release phải cài dependency mới, cấu hình Admin credentials/teacher permissions/budgets, chạy local suites, rồi staging migration + rules emulator/browser acceptance. Không clear storage để chữa Edge zero-data.
+
+
 ## Tái Cấu Trúc Khối Matching Features Trong Review — Chống Tách Khối & Tối Ưu Gọn Gàng — 2026-11-06
 
 - **Hiện tượng lỗi**:

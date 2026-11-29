@@ -141,7 +141,7 @@ window.alert = (msg?: any) => {
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <React.Suspense fallback={<div role="status" aria-live="polite" style={{ padding: 32 }}>Đang tải / Loading…</div>}><App /></React.Suspense>
     </ErrorBoundary>
     <ToastHost />
     <ConfirmHost />

@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "python3 compile_app.py && tsc -b && vite build",
+    "build": "node scripts/build.mjs",
     "lint": "eslint src",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:sync": "node tests/test_sync_membership.cjs"
   },
   "dependencies": {
     "animate.css": "^4.1.1",

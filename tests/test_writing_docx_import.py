@@ -1,6 +1,8 @@
 import asyncio
 import io
 import unittest
+from unittest.mock import patch
+from api import index
 
 import docx
 from fastapi import UploadFile
@@ -48,6 +50,11 @@ def uploaded_writing_file(filename="writing.docx"):
 
 
 class WritingDocxImportTests(unittest.TestCase):
+    def setUp(self):
+        resolver = patch.object(index.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))])
+        resolver.start()
+        self.addCleanup(resolver.stop)
+
     def test_writing_docx_returns_tasks_without_generic_questions(self):
         quiz = parse_docx_to_quiz(complete_writing_document())
 
