@@ -27,7 +27,7 @@ httpcore==1.0.9
 httpx==0.28.1
 hyperframe==6.1.0
 idna==3.20
-imageio-ffmpeg==0.8.2
+imageio-ffmpeg==0.6.0
 lxml==6.2.0
 msgpack==1.2.4
 opentelemetry-api==1.45.2

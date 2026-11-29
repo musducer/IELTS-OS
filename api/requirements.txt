@@ -3,4 +3,4 @@ starlette==1.10.0
 python-multipart==0.0.34
 python-docx==1.2.0
 firebase-admin==7.8.0
-imageio-ffmpeg==0.8.2
+imageio-ffmpeg==0.6.0
