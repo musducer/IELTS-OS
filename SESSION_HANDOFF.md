@@ -2,7 +2,7 @@
 
 ## Vercel requirements parser — 2026-11-29
 
-Vercel production build of commit `443aaff` failed after Vite success because its Python function parser rejects `-c ../requirements.lock` inside `api/requirements.txt` (`PYTHON_REQUIREMENTS_PARSE_ERROR`). Keep that API file to direct package pins; Docker applies the constraints file explicitly with `pip -c requirements.lock`. Rebuild and verify Vercel deployment status before claiming release.
+Vercel production build of commit `443aaff` failed after Vite success because its Python function parser rejects `-c ../requirements.lock` inside `api/requirements.txt` (`PYTHON_REQUIREMENTS_PARSE_ERROR`). Keep that API file to direct package pins; Docker applies the constraints file explicitly with `pip -c requirements.lock`. Rebuild and verify Vercel deployment status before claiming release. A second build of `d3a4ca3` passed Vite but hit `LAMBDA_SIZE_EXCEEDED` (527.98 MB versus 500 MB); `vercel.json` now excludes static frontend/docs/test/tool folders from the Python function only. Keep `api/` and `exam_generator/` bundled; verify static routes and API after deploy.
 
 
 ## Runtime/data hardening — 2026-11-28 (local, chưa deploy)
