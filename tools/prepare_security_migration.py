@@ -9,28 +9,11 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import sys
 
-
-PUBLIC_EXAM_FIELDS = {
-    'id', 'title', 'type', 'timeLimit', 'maxAttempts', 'questions', 'sections', 'writingTasks',
-    'active', 'passage', 'images', 'audioUrl', 'audioMode', 'practiceMode', 'deliveryMode',
-    'examPolicy', 'audience', 'targetStudentIds', 'scheduledStart', 'scheduledEnd', 'tag',
-    'isSEBRequired', 'folder', 'allowWritingSandbox', 'label', 'name', 'order', 'passageIndex',
-    'text', 'options', 'instruction', 'instructions', 'groupContext', 'groupId', 'subType',
-    'categoryId', 'leftTitle', 'rightTitle', 'mapImageUrl', 'groupImageUrl', 'diagramImageUrl',
-    'imageUrl', 'diagram', 'slots', 'flowSteps', 'flowTitle', 'flowLines', 'headingOptions',
-    'headings', 'headingMap', 'prompt', 'mediaUrl', 'taskNumber', 'minimumWords',
-    'recommendedMinutes', 'isPractice', 'runs', 'bold', 'italic', 'underline', 'alignment',
-    'list_item', 'x', 'y', 'width', 'height', 'w', 'h', 'targetX', 'targetY', 'imageAspectRatio',
-    'imageMode', 'boxes', 'blankIds', 'mode', 'image', 'url',
-}
-
-
-def public_exam(value):
-    if isinstance(value, list): return [public_exam(item) for item in value]
-    if not isinstance(value, dict): return value
-    # Read models use an allow-list: newly added private fields stay private by default.
-    return {k: public_exam(v) for k, v in value.items() if k in PUBLIC_EXAM_FIELDS}
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from api.student_read_model import public_exam
 
 
 def build_plan(payload):

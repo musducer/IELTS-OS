@@ -57,5 +57,6 @@ class SecurityMigrationTests(unittest.TestCase):
         p = fixture(); p['quizzes'][0].update(audience='SPECIFIC', targetStudentIds=['a'])
         result = build_plan(p)
         self.assertNotIn('ielts_students/uid-b/exam_content/q', result['documents'])
+        self.assertNotIn('targetStudentIds', result['documents']['ielts_students/uid-a/exam_content/q'])
         p['quizzes'][0]['active'] = False
         self.assertNotIn('ielts_students/uid-a/exam_content/q', build_plan(p)['documents'])

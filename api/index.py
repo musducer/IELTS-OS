@@ -8831,3 +8831,15 @@ async def cleanup_expired_attempts(request: Request):
 @app.get("/api/health")
 async def health_check():
     return {"status": "ok", "timestamp": time.time()}
+
+
+@app.get("/api/student/bootstrap")
+async def student_bootstrap_route(request: Request):
+    """Read the authenticated student's migrated view; never read the shared workspace."""
+    from api.student_read_model import StudentViewNotReady, student_bootstrap
+
+    identity = _verify_api_request_guard(request, rate_bucket="student_bootstrap", max_per_minute=60)
+    try:
+        return await asyncio.to_thread(student_bootstrap, _firebase_admin_firestore_client(), identity["uid"])
+    except StudentViewNotReady as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
