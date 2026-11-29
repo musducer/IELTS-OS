@@ -20,4 +20,4 @@ Theo dõi error rate/401/403/429/503, count delta đột ngột về zero, Fires
 
 ## Phạm vi chưa được xác minh
 
-Chưa deploy, chưa đổi rules active, chưa chạy migration, chưa restore cloud, chưa kiểm profile Edge của người dùng. Chưa có staging theo xác nhận của chủ dự án. Không chạy cleanup cron hoặc provider trả phí để kiểm các bước trên.
+Vercel production đã báo Ready cho commit ứng dụng `e7e508e` ngày 2026-11-29; smoke test `/` và `/api/health` trả 200. Chưa đổi rules active, chưa chạy migration, chưa restore cloud, chưa kiểm profile Edge của người dùng. Chưa có staging theo xác nhận của chủ dự án. Không chạy cleanup cron hoặc provider trả phí để kiểm các bước trên.

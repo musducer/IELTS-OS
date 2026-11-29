@@ -330,9 +330,9 @@ Cron `0 3 * * *` gọi `/api/maintenance/cleanup_attempts` lúc 03:00 UTC (10:00
 
 ## Trạng thái remediation
 
-Bản sửa local gồm membership merge có explicit deletion, hydration/UID epoch guards, replay không xóa journal, catalog migration không overwrite/clear legacy data, API auth trước parse, upload limits, budget bền vững và PDF proxy có token. WritingFeedback được lazy-load; build hỗ trợ Windows không phụ thuộc alias `python3`.
+Bản sửa đã triển khai trên Vercel gồm membership merge có explicit deletion, hydration/UID epoch guards, replay không xóa journal, catalog migration không overwrite/clear legacy data, API auth trước parse, upload limits, budget bền vững và PDF proxy có token. WritingFeedback được lazy-load; build hỗ trợ Windows không phụ thuộc alias `python3`.
 
-**Chưa bật schema/rules UID mới.** `firestore.secure.rules` và planner offline là bản chuẩn bị, không phải bảo đảm production đã cô lập học viên. Rules đang chọn chỉ bổ sung bảo vệ deletion/migration markers; các quyền đọc shared workspace/quizzes và ownership còn là việc migration. Xem [trạng thái từng finding](docs/audit/REMEDIATION_STATUS.md), [migration checklist](docs/audit/SECURITY_MIGRATION.md) và [operations runbook](docs/audit/OPERATIONS_RUNBOOK.md). Chưa deploy hoặc ghi dữ liệu cloud.
+**Chưa bật schema/rules UID mới.** `firestore.secure.rules` và planner offline là bản chuẩn bị, không phải bảo đảm production đã cô lập học viên. Rules đang chọn chỉ bổ sung bảo vệ deletion/migration markers; các quyền đọc shared workspace/quizzes và ownership còn là việc migration. Xem [trạng thái từng finding](docs/audit/REMEDIATION_STATUS.md), [migration checklist](docs/audit/SECURITY_MIGRATION.md) và [operations runbook](docs/audit/OPERATIONS_RUNBOOK.md). Vercel production đã nhận bản mã ngày 2026-11-29; `/` và `/api/health` trả 200. Đây không phải kiểm chứng quyền dữ liệu hoặc luồng thi bằng tài khoản thật. Firebase rules/schema migration chưa được triển khai.
 
 ## Documentation Index
 

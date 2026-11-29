@@ -1,6 +1,6 @@
-# IELTS OS — trạng thái sửa lỗi local
+# IELTS OS — trạng thái sửa lỗi và phát hành
 
-Ngày 2026-11-29. Đây là trạng thái mã trong repo local, **không phải xác nhận production đã an toàn**. [Audit gốc](AUDIT_REPORT.md) mô tả phát hiện trước sửa; [kế hoạch chuyển dữ liệu](SECURITY_MIGRATION.md) và [runbook](OPERATIONS_RUNBOOK.md) mô tả các bước chưa triển khai.
+Ngày 2026-11-29. Mã đã được triển khai lên Vercel production (commit ứng dụng `e7e508e`), với smoke test `/` và `/api/health` trả 200. **Đây không phải xác nhận production đã an toàn**: Firebase rules/schema migration chưa triển khai. [Audit gốc](AUDIT_REPORT.md) mô tả phát hiện trước sửa; [kế hoạch chuyển dữ liệu](SECURITY_MIGRATION.md) và [runbook](OPERATIONS_RUNBOOK.md) mô tả các bước chưa triển khai.
 
 | Phát hiện | Trạng thái local | Việc còn lại để đóng |
 |---|---|---|
