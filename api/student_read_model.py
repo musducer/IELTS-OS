@@ -1,4 +1,4 @@
-"""Read only token-UID-scoped migration data; never fall back to shared workspace."""
+"""Build a student view from UID-owned data and current teacher exam metadata."""
 from copy import deepcopy
 
 
@@ -14,7 +14,15 @@ PUBLIC_EXAM_FIELDS = {
     'headings', 'headingMap', 'prompt', 'mediaUrl', 'taskNumber', 'minimumWords',
     'recommendedMinutes', 'isPractice', 'runs', 'bold', 'italic', 'underline', 'alignment',
     'list_item', 'x', 'y', 'width', 'height', 'w', 'h', 'targetX', 'targetY', 'imageAspectRatio',
-    'imageMode', 'boxes', 'blankIds', 'mode', 'image', 'url',
+    'imageMode', 'boxes', 'blankIds', 'mode', 'image', 'url', 'questionNumber',
+    'mapSlots', 'diagramImageMode', 'diagramImageAspectRatio', 'diagramMaxWidth',
+    'diagramImageBounds', 'diagramBoxes', 'diagramTextBoxes', 'anchor', 'html',
+}
+
+PUBLIC_EXAM_METADATA_FIELDS = {
+    'id', 'title', 'type', 'timeLimit', 'maxAttempts', 'active', 'practiceMode',
+    'deliveryMode', 'audience', 'scheduledStart', 'scheduledEnd', 'tag',
+    'isSEBRequired', 'folder', 'label', 'name', 'order',
 }
 
 
@@ -27,7 +35,17 @@ def public_exam(value):
         return [public_exam(item) for item in value]
     if not isinstance(value, dict):
         return value
-    return {key: public_exam(item) for key, item in value.items() if key in PUBLIC_EXAM_FIELDS}
+    safe = {}
+    for key, item in value.items():
+        if key not in PUBLIC_EXAM_FIELDS:
+            continue
+        if key in {'mapSlots', 'diagramBoxes'} and isinstance(item, dict):
+            # Dynamic question numbers are presentation indexes, not answer keys.
+            safe[key] = {str(number): public_exam(slot) for number, slot in item.items()
+                         if str(number).isdigit() and isinstance(slot, dict)}
+        else:
+            safe[key] = public_exam(item)
+    return safe
 
 
 def student_bootstrap(database, uid):
@@ -40,14 +58,41 @@ def student_bootstrap(database, uid):
     row = snapshot.to_dict() or {}
     if row.get('schemaVersion') != 1 or row.get('ownerUid') != uid or not isinstance(row.get('profile'), dict):
         raise StudentViewNotReady('Student data migration is invalid')
+    student_id = str(row['profile'].get('id') or '')
+    history = row.get('history', [])
+    source_results = row.get('results', [])
+    feature_lists = ('schedules', 'sharedLinks', 'topicAssignments', 'questProgress',
+                     'realExamPackages', 'giftCatalog', 'rewardMechanisms', 'liveSessions')
+    if (not student_id or not isinstance(history, list) or not isinstance(source_results, list)
+            or any(not isinstance(item, dict) or str(item.get('studentId') or '') != student_id
+                   for item in [*history, *source_results])
+            or any(not isinstance(row.get(key, []), list) or
+                   any(not isinstance(item, dict) for item in row.get(key, []))
+                   for key in feature_lists)
+            or any(str(item.get('studentId') or '') != student_id
+                   for key in ('schedules', 'questProgress', 'liveSessions') for item in row.get(key, []))):
+        raise StudentViewNotReady('Student data ownership is invalid')
     exams = []
-    for exam_snapshot in root.collection('exam_content').stream():
-        item = exam_snapshot.to_dict() or {}
-        if item.get('ownerUid') != uid or item.get('active') is not True:
+    for exam_snapshot in database.document('ielts_workspace/trung_linh_data').collection('quizzes').stream():
+        live = exam_snapshot.to_dict() or {}
+        exam_id = live.get('id')
+        if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
             continue
-        exams.append(public_exam(item))
+        if live.get('active') is not True:
+            continue
+        audience = live.get('audience', 'ALL')
+        targets = live.get('targetStudentIds', [])
+        if (audience not in ('ALL', 'SPECIFIC') or
+                (audience == 'SPECIFIC' and
+                 (not isinstance(targets, list) or student_id not in targets))):
+            continue
+        if live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd'):
+            exams.append({**{key: deepcopy(value) for key, value in live.items()
+                             if key in PUBLIC_EXAM_METADATA_FIELDS}, 'contentLocked': True})
+        else:
+            exams.append(public_exam(live))
     results = []
-    for item in row.get('results', []):
+    for item in source_results:
         if not isinstance(item, dict) or item.get('hiddenFromStudent'):
             continue
         safe = deepcopy(item)
@@ -57,8 +102,11 @@ def student_bootstrap(database, uid):
         results.append(safe)
     return {
         'schemaVersion': 1,
+        'uid': uid,
         'profile': deepcopy(row['profile']),
-        'history': deepcopy(row.get('history', [])),
+        'history': deepcopy(history),
         'results': results,
         'exams': sorted(exams, key=lambda exam: str(exam.get('id', ''))),
+        **{key: deepcopy(row.get(key, [])) for key in feature_lists},
+        'announcement': str(row.get('announcement') or ''),
     }

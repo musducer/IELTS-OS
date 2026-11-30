@@ -1,5 +1,13 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Offline UID migration preparation — 2026-11-29
+
+`api/security_projection.py` kiểm owner/audience và tạo per-UID projection cho exams, Quest, real exam packages, schedules, links, rewards, announcement và Live Arena; Writing draft dùng ID composite hiện hành. `tools/prepare_security_migration.py` là CLI wrapper. Core có `build_refresh_plan` thuần để tính replacement/tombstone diff từ snapshot và Auth mapping được xác minh bởi caller; chưa nối vào live write. `tools/apply_security_migration.py` kiểm digest nguồn/plan, marker staging, collision và tạo export offline mới có thể chạy lặp lại. Chưa ghi cloud, chưa restore staging, chưa đổi `firebase.json` hoặc active rules. Xem `docs/audit/SECURITY_MIGRATION.md` trước mọi rollout.
+
+## Student API checkpoint — 2026-11-30
+
+Nhánh `security/uid-boundary` có UID bootstrap, exam content gate, attempt/reward commands và local unit tests. Bootstrap kiểm đề giáo viên hiện tại để tránh projection cũ che đề mới hoặc lộ đề đã rút; đề có passcode/lịch chỉ trả metadata. Client vẫn còn shared workspace listeners/writes; Quest completion, live refresh/atomic apply, staging/Emulator và full browser acceptance chưa xong. Không push vào main, không đổi active rules, không deploy production từ nhánh này.
+
 ## Vercel production — 2026-11-29
 
 Commit ứng dụng `e7e508e` đã deploy Ready tại `https://ieltsos.vercel.app`. Smoke test GET `/` và `/api/health` trả 200; chưa kiểm tài khoản học viên/giáo viên thật, luồng thi, provider AI hoặc Firestore quyền mới. `firebase.json` vẫn chọn `firestore.rules`; SEC-01/SEC-02 còn mở. Không deploy `firestore.secure.rules` trước client/API migration, staging và Emulator acceptance.

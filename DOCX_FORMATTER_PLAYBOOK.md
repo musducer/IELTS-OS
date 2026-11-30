@@ -1,5 +1,9 @@
 # IELTS OS: DOCX Formatter Playbook
 
+## Student data API checkpoint — 2026-11-30
+
+Nhánh `security/uid-boundary` bổ sung `/api/student/bootstrap`, `/api/student/exams/{id}/content`, attempt start/draft/submit/review và reward commands. API dùng UID từ Firebase ID token, lấy bản đề giáo viên hiện tại làm nguồn quyền/đáp án, và bỏ answer keys khỏi dữ liệu đề cấp cho học viên. Đề có passcode hoặc lịch mở chỉ hiện metadata ở bootstrap; endpoint content kiểm passcode/lịch. Đây là API chuẩn bị, chưa được browser cutover, chưa bật rules mới và chưa có staging acceptance. Quest completion còn trả 409 để tránh ghi tiến độ không được máy chủ xác minh; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
+
 ## Runtime hardening — 2026-11-28
 
 API upload/OCR/transcription nay bắt buộc Firebase token; teacher quyền từ verified custom claim hoặc allow-list server, không suy ra từ domain. Backend thiếu Admin config trả 503 thay vì chạy public. Kiểm auth/role trước multipart parsing; single DOCX và supplement giữ cap file cấu hình, batch có cap tổng theo số file, scan có bounded read 100 MiB/file mặc định (`MAX_SCAN_UPLOAD_BYTES`). Không gửi audio lớn qua function; giữ signed Storage ticket flow.

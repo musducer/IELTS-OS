@@ -36,6 +36,7 @@ class StudentBootstrapTests(unittest.TestCase):
         database = _Database({
             'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a', 'email': 'a@test.invalid'}, 'history': [], 'results': []},
             'ielts_students/a/exam_content/q1': {'id': 'q1', 'ownerUid': 'a', 'active': True, 'questions': [{'id': '1', 'text': 'Choose', 'answer': 'SECRET', 'options': ['A', 'B']}]},
+            'ielts_workspace/trung_linh_data/quizzes/q1': {'id': 'q1', 'active': True, 'audience': 'ALL', 'questions': [{'id': '1', 'text': 'Choose', 'correctAnswer': 'SECRET', 'options': ['A', 'B']}]},
             'ielts_students/b': {'schemaVersion': 1, 'ownerUid': 'b', 'profile': {'id': 's-b', 'email': 'b@test.invalid'}},
         })
         with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a', 'email': 'a@test.invalid'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
@@ -43,6 +44,7 @@ class StudentBootstrapTests(unittest.TestCase):
                 response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['profile']['id'], 's-a')
+        self.assertEqual(response.json()['exams'][0]['id'], 'q1')
         self.assertNotIn('SECRET', response.text)
         self.assertTrue(all('/b' not in path for path in database.reads))
 
@@ -64,6 +66,77 @@ class StudentBootstrapTests(unittest.TestCase):
         with TestClient(index.app) as client:
             response = client.get('/api/student/bootstrap')
         self.assertEqual(response.status_code, 401)
+
+    def test_poisoned_owner_document_cannot_leak_another_students_result(self):
+        database = _Database({'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a',
+            'profile': {'id': 's-a'}, 'history': [], 'results': [{'id': 'foreign', 'studentId': 's-b', 'answers': ['private']} ]}})
+        with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a', 'email': 'a@test.invalid'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
+            with TestClient(index.app) as client:
+                response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn('private', response.text)
+
+    def test_student_feature_projection_and_foreign_schedule_guard(self):
+        own = {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a'}, 'history': [], 'results': [],
+               'schedules': [{'id': 'lesson', 'studentId': 's-a'}], 'announcement': 'Welcome',
+               'giftCatalog': [{'id': 'gift', 'price': 5}]}
+        database = _Database({'ielts_students/a': own})
+        with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
+            with TestClient(index.app) as client:
+                response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['giftCatalog'][0]['price'], 5)
+                self.assertEqual(response.json()['announcement'], 'Welcome')
+                own['schedules'].append({'id': 'foreign', 'studentId': 's-b', 'note': 'private'})
+                denied = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn('private', denied.text)
+
+    def test_withdrawn_exam_is_not_served_from_stale_projection(self):
+        database = _Database({
+            'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a'}, 'history': [], 'results': []},
+            'ielts_students/a/exam_content/q1': {'id': 'q1', 'ownerUid': 'a', 'active': True},
+            'ielts_workspace/trung_linh_data/quizzes/q1': {'id': 'q1', 'active': False, 'questions': [{'correctAnswer': 'SECRET'}]},
+        })
+        with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
+            with TestClient(index.app) as client:
+                response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['exams'], [])
+        self.assertNotIn('SECRET', response.text)
+
+    def test_new_teacher_published_exam_is_visible_without_stale_projection(self):
+        database = _Database({
+            'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a'}, 'history': [], 'results': []},
+            'ielts_workspace/trung_linh_data/quizzes/new': {'id': 'new', 'active': True, 'audience': 'SPECIFIC',
+                'targetStudentIds': ['s-a'], 'questions': [{'id': '1', 'text': 'Question', 'correctAnswer': 'SECRET'}]},
+        })
+        with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
+            with TestClient(index.app) as client:
+                response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([exam['id'] for exam in response.json()['exams']], ['new'])
+        self.assertNotIn('SECRET', response.text)
+
+    def test_passcode_protected_exam_content_requires_passcode(self):
+        database = _Database({
+            'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a'}, 'history': [], 'results': []},
+            'ielts_workspace/trung_linh_data/quizzes/locked': {'id': 'locked', 'title': 'Locked', 'active': True,
+                'audience': 'ALL', 'passcode': '1234', 'questions': [{'id': 'q', 'text': 'PRIVATE PROMPT', 'correctAnswer': 'SECRET'}]},
+        })
+        with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
+            with TestClient(index.app) as client:
+                bootstrap = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
+                denied = client.post('/api/student/exams/locked/content', json={'passcode': 'bad'}, headers={'Authorization': 'Bearer synthetic'})
+                allowed = client.post('/api/student/exams/locked/content', json={'passcode': '1234'}, headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(bootstrap.status_code, 200, bootstrap.text)
+        self.assertEqual(bootstrap.json()['exams'][0]['title'], 'Locked')
+        self.assertNotIn('PRIVATE PROMPT', bootstrap.text)
+        self.assertEqual(denied.status_code, 403)
+        self.assertNotIn('PRIVATE PROMPT', denied.text)
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertIn('PRIVATE PROMPT', allowed.text)
+        self.assertNotIn('SECRET', allowed.text)
 
 
 if __name__ == '__main__': unittest.main()

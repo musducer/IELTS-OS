@@ -15,7 +15,9 @@ service cloud.firestore {
       allow read: if owner(uid) || teacher();
       allow write: if teacher(); // scores/rewards/profile updates require trusted server commands.
       match /exam_content/{examId} {
-        allow read: if owner(uid) || teacher();
+        // A published view can become stale when a teacher withdraws an exam.
+        // Student delivery must recheck current entitlement through the Admin API.
+        allow read: if teacher();
         allow write: if teacher();
       }
       match /writingDrafts/{draftId} {

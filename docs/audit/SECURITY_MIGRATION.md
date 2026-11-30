@@ -4,20 +4,27 @@ Không deploy `firestore.secure.rules` ngay. Client hiện vẫn dùng workspace
 
 ## Phạm vi đã có
 
-- `tools/prepare_security_migration.py` là planner offline, không import Firebase, không có cloud connection, không có thao tác delete/apply.
+- `api/security_projection.py` chứa projection core thuần, import được từ Vercel API; `tools/prepare_security_migration.py` là CLI offline cho core này. Không import Firebase, không có cloud connection hoặc thao tác delete.
+- `build_refresh_plan` trong core chỉ tính replacement/tombstone diff cho student root và exam content từ snapshot hiện tại; không ghi cloud. Caller phải cung cấp Auth mapping lấy từ Admin, teacher claim đã xác minh, snapshot workspace/catalog nhất quán và đầy đủ existing student documents. Chưa có lệnh ghi atomic hoặc live refresh.
+- `tools/apply_security_migration.py` chỉ hợp nhất plan vào **một file export offline mới**; mặc định dry-run. Không xác thực Google credentials, không ghi Firestore. Marker project/service account trong export chỉ là chốt chống dùng nhầm file, không thay thế xác thực cloud.
 - Input gồm snapshot workspace/quizzes, Auth mapping `{uid,email}`, drafts và vocabulary nếu có. Planner dừng toàn bộ nếu thiếu/đụng UID, email, student ID hoặc owner; không đoán ownership.
 - Output gồm digest nguồn/plan, số lượng tài liệu, per-UID student views, nội dung đề theo audience/publication và bản đề riêng giữ answer keys. Answer/explanation/passcode bị bỏ khỏi cây dữ liệu đề dành cho học viên, kể cả sections lồng nhau.
+- Per-UID view còn chứa Quest assignment/progress, real exam package, lịch học, gift/reward catalog, link, thông báo và Live Arena của đúng học viên. Planner từ chối audience lạ, owner mồ côi và đề được Quest/package tham chiếu nhưng không thuộc audience đó. Writing draft giữ ID composite `writingDraftKey(email, quizId, attemptId)` ở đường dẫn UID.
 - `firestore.secure.rules` là target schema với ownership theo UID và teacher custom claim. Student không được ghi trực tiếp profile/scores/rewards. Server commands phải tính và xác nhận các giá trị này.
+- `exam_content` không mở direct Firestore read cho student: đề đã rút lại có thể còn nằm trong per-UID projection cũ. Bootstrap và attempt API đọc bản đề giáo viên hiện tại qua Admin để kiểm active/audience. Bootstrap chỉ trả metadata cho đề có passcode hoặc lịch mở; `POST /api/student/exams/{id}/content` kiểm lịch/passcode rồi mới trả câu hỏi đã bỏ đáp án. Attempt start cũng kiểm lịch/passcode. Browser chưa gọi endpoint mới nên luồng đề khóa chưa được chấp nhận.
 - Local unit tests kiểm isolation, nested key removal, fail-closed mapping, publish/audience và tính deterministic/non-destructive. Đây **không phải** test Firebase Rules Emulator hoặc acceptance của client mới.
 
 ## Chạy offline
 
 ```powershell
 .\.venv\Scripts\python.exe tools/prepare_security_migration.py --input C:\private\staging-snapshot.json --output C:\private\staging-migration-plan.json
+$digest = (Get-Content C:\private\staging-migration-plan.json -Raw | ConvertFrom-Json).sourceSha256
+.\.venv\Scripts\python.exe tools/apply_security_migration.py --source C:\private\staging-snapshot.json --plan C:\private\staging-migration-plan.json --staging-export C:\private\staging-firestore-export.json --output C:\private\staging-target-export.json --expected-source-sha256 $digest --staging-project ielts-staging --service-account-email migration@ielts-staging.iam.gserviceaccount.com
+# Sau khi kiểm dry-run, thêm --apply để tạo file target mới. Lặp lại cùng plan/output là no-op.
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_security_migration.py"
 ```
 
-Hai đường dẫn trên là ví dụ cho bản export tổng hợp hoặc fixture staging, không phải file đã có trong repo. Output chứa dữ liệu nhạy cảm; đặt ngoài Git, giới hạn quyền đọc. Stdout chỉ có counts/hash; không chia sẻ raw plan/HAR/token lên chat. Planner không ghi đè output đã tồn tại, không xóa snapshot nguồn.
+Các đường dẫn là ví dụ cho fixture/export staging, không phải file đã có trong repo. Export offline dùng dạng `{ "projectId": "ielts-staging", "serviceAccountEmail": "migration@ielts-staging.iam.gserviceaccount.com", "documents": { "path/id": {...} } }`. Input snapshot cần `liveArena.sessions` nếu muốn di chuyển Live Arena. Output chứa dữ liệu nhạy cảm; đặt ngoài Git, giới hạn quyền đọc. Stdout chỉ có counts/hash; không chia sẻ raw plan/HAR/token lên chat. Apply từ chối destination collision, không ghi đè output khác nội dung, không xóa snapshot nguồn. File target chỉ là vật liệu để kiểm tra/restore staging; việc import vào cloud đòi hỏi bước riêng và phê duyệt rollout.
 
 ## Trước khi bật target schema
 

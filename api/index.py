@@ -48,6 +48,14 @@ except ImportError:  # Vercel loads api/index.py with api/ on sys.path.
     from exam_generation_durable import DurableExamGenerationStore
 
 try:
+    from api.student_read_model import StudentViewNotReady, student_bootstrap
+    from api import student_commands, student_rewards
+except ImportError:  # Vercel can import a Python function with api/ on sys.path.
+    from student_read_model import StudentViewNotReady, student_bootstrap
+    import student_commands
+    import student_rewards
+
+try:
     import firebase_admin
     from firebase_admin import credentials as firebase_credentials
     from firebase_admin import auth as firebase_auth
@@ -8835,11 +8843,76 @@ async def health_check():
 
 @app.get("/api/student/bootstrap")
 async def student_bootstrap_route(request: Request):
-    """Read the authenticated student's migrated view; never read the shared workspace."""
-    from api.student_read_model import StudentViewNotReady, student_bootstrap
-
+    """Read the authenticated student's view and current published exam metadata."""
     identity = _verify_api_request_guard(request, rate_bucket="student_bootstrap", max_per_minute=60)
     try:
         return await asyncio.to_thread(student_bootstrap, _firebase_admin_firestore_client(), identity["uid"])
     except StudentViewNotReady as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+async def _run_student_command(request: Request, payload: Dict[str, Any], operation, *, transactional=True):
+    identity = _verify_api_request_guard(request, rate_bucket="student_command", max_per_minute=60)
+    try:
+        args = (_firebase_admin_firestore_client(), identity["uid"], payload)
+        if transactional:
+            args += (_run_firestore_transaction,)
+        return await asyncio.to_thread(operation, *args)
+    except student_commands.StudentCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@app.post("/api/student/attempts/start")
+async def student_attempt_start(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_commands.start_attempt)
+
+
+@app.post("/api/student/exams/{exam_id}/content")
+async def student_exam_content(exam_id: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, {**payload, "examId": exam_id},
+                                      student_commands.read_exam_content, transactional=False)
+
+
+@app.put("/api/student/attempts/{attempt_id}/draft")
+async def student_attempt_draft(attempt_id: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, {**payload, "attemptId": attempt_id}, student_commands.autosave_attempt)
+
+
+@app.post("/api/student/attempts/{attempt_id}/submit")
+async def student_attempt_submit(attempt_id: str, request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, {**payload, "attemptId": attempt_id}, student_commands.submit_attempt)
+
+
+@app.get("/api/student/attempts/{attempt_id}/review")
+async def student_attempt_review(attempt_id: str, request: Request):
+    return await _run_student_command(request, {"attemptId": attempt_id}, student_commands.review_attempt, transactional=False)
+
+
+@app.post("/api/student/rewards/daily")
+async def student_reward_daily(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.claim_daily)
+
+
+@app.post("/api/student/rewards/notifications/ack")
+async def student_notification_ack(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.acknowledge_notification)
+
+
+@app.post("/api/student/rewards/purchase")
+async def student_reward_purchase(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.purchase_reward)
+
+
+@app.post("/api/student/rewards/equip")
+async def student_reward_equip(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.equip_reward)
+
+
+@app.post("/api/student/rewards/use")
+async def student_reward_use(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.use_reward)
+
+
+@app.post("/api/student/rewards/vocabulary")
+async def student_reward_vocabulary(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.award_vocabulary)

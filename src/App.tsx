@@ -95,10 +95,8 @@ const LIVE_DOC_REF = doc(db, "ielts_workspace", "live_arena");
 // A full exam can exceed Firestore's 1 MiB document limit. Keep every exam in its
 // own document so a successful local edit is always deliverable to every device.
 const QUIZZES_COLLECTION_REF = collection(DB_DOC_REF, "quizzes");
-const WRITING_DRAFTS_COLLECTION_REF = collection(DB_DOC_REF, "writingDrafts");
-const VOCAB_ROOT_COLLECTION = "ielts_vocab";
-const vocabStudentKey = (email: string) => encodeURIComponent(String(email || "").trim().toLowerCase());
-const vocabCardsRef = (email: string) => collection(db, VOCAB_ROOT_COLLECTION, vocabStudentKey(email), "cards");
+const writingDraftsRef = (uid: string) => collection(db, "ielts_students", uid, "writingDrafts");
+const vocabCardsRef = (uid: string) => collection(db, "ielts_students", uid, "cards");
 const vocabCreatedAt = (card: any) => {
   const explicit = Number(card?.createdAt);
   if (Number.isFinite(explicit) && explicit > 0) return explicit;
@@ -114,7 +112,7 @@ const vocabCardSignature = (card: any) => JSON.stringify([
   String(card?.cefr || ""), String(card?.category || ""), String(card?.evidence || ""),
   Number(card?.box || 1), Number(card?.due || 0), Number(card?.createdAt || 0),
 ]);
-const persistVocabCards = async (email: string, notebook: VocabCard[], tombstones: string[] = []) => {
+const persistVocabCards = async (uid: string, notebook: VocabCard[], tombstones: string[] = [], isCurrentOwner: () => boolean) => {
   const cards = new Map<string, any>();
   (Array.isArray(notebook) ? notebook : []).forEach(card => {
     if (card?.id) cards.set(String(card.id), { ...card, id: String(card.id), deleted: false });
@@ -125,25 +123,28 @@ const persistVocabCards = async (email: string, notebook: VocabCard[], tombstone
 
   const entries = Array.from(cards.values());
   for (let offset = 0; offset < entries.length; offset += 400) {
+    if (!uid || !isCurrentOwner()) throw new Error("Vocabulary owner changed before save.");
     const batch = writeBatch(db);
     entries.slice(offset, offset + 400).forEach(card => {
       const cleanCard = JSON.parse(JSON.stringify({
         ...card,
-        ownerEmail: String(email || "").trim().toLowerCase(),
+        ownerUid: uid,
         updatedAt: Date.now(),
       }));
-      batch.set(doc(vocabCardsRef(email), String(card.id)), cleanCard, { merge: true });
+      batch.set(doc(vocabCardsRef(uid), String(card.id)), cleanCard, { merge: true });
     });
     await batch.commit();
+    if (!isCurrentOwner()) throw new Error("Vocabulary owner changed after save.");
   }
 };
 
-const readVocabCardsFromServer = async (email: string) => {
-  const snap = await getDocsFromServer(vocabCardsRef(email));
+const readVocabCardsFromServer = async (uid: string) => {
+  const snap = await getDocsFromServer(vocabCardsRef(uid));
   const notebook: VocabCard[] = [];
   const tombstones: string[] = [];
   snap.docs.forEach(cardSnap => {
     const value: any = cardSnap.data() || {};
+    if (value.ownerUid !== uid) throw new Error("Vocabulary document owner mismatch.");
     const id = String(value.id || cardSnap.id);
     if (value.deleted) tombstones.push(id);
     else notebook.push({ ...value, id } as VocabCard);
@@ -5631,16 +5632,17 @@ export default function IeltsSupremeOS() {
   };
   // Sổ từ là dữ liệu do học sinh tạo. Giữ bản ghi local cho tới khi transaction xác nhận,
   // để refresh/đóng tab ngay sau khi thêm từ cũng không thể làm mất dữ liệu.
-  const pendingVocabWriteKey = () => `ielts_pending_vocab_write_${String(currentUser?.email || "student").toLowerCase()}`;
+  const pendingVocabWriteKey = () => `ielts_pending_vocab_write_uid_${currentUser?.uid || "anonymous"}`;
   const readPendingVocabWrite = () => {
     try {
       const raw = localStorage.getItem(pendingVocabWriteKey());
       const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && Array.isArray(parsed.notebook) ? parsed : null;
+      return parsed?.ownerUid === currentUser?.uid && Array.isArray(parsed.notebook) ? parsed : null;
     } catch (e) { return null; }
   };
   const writePendingVocabWrite = (notebook: any[], tombstones: any[] = []) => {
-    try { localStorage.setItem(pendingVocabWriteKey(), JSON.stringify({ notebook, tombstones })); } catch (e) {}
+    if (!currentUser?.uid || auth.currentUser?.uid !== currentUser.uid) return;
+    try { localStorage.setItem(pendingVocabWriteKey(), JSON.stringify({ ownerUid: currentUser.uid, notebook, tombstones })); } catch (e) {}
   };
   const clearPendingVocabWrite = () => {
     try { localStorage.removeItem(pendingVocabWriteKey()); } catch (e) {}
@@ -6663,7 +6665,7 @@ const mergeMyPermanents = (prev: any, incoming: any[]) => {
       );
       const union = Array.from(new Set([...(Array.isArray(backup) ? backup : []), ...prevPerms, ...inPerms]))
         .filter((item: any) => !revokedSet.has(String(item || "").trim()));
-      const dedicatedReady = vocabStoreReadyRef.current[email];
+      const dedicatedReady = vocabStoreReadyRef.current[currentUser?.uid || ""];
       const mergedVocab = dedicatedReady
         ? {
             notebook: Array.isArray(prevMe?.vocabNotebook) ? prevMe.vocabNotebook : [],
@@ -6927,20 +6929,27 @@ const applyWorkspaceSnapshot = (snap: any) => {
   }, [currentUser, userRole, authChecking, workspaceRetry]);
 
   useEffect(() => {
-    if (!loaded || userRole !== "STUDENT" || !currentUser?.email) return;
+    if (!loaded || userRole !== "STUDENT" || !currentUser?.uid || !currentUser.email) return;
+    const vocabUid = currentUser.uid;
     const vocabEmail = String(currentUser.email).trim().toLowerCase();
-    const unsubVocab = onSnapshot(vocabCardsRef(vocabEmail), (snap) => {
+    const vocabEpoch = accountEpochRef.current.epoch;
+    const isCurrentVocabOwner = () => auth.currentUser?.uid === vocabUid && accountEpochRef.current.epoch === vocabEpoch;
+    const unsubVocab = onSnapshot(vocabCardsRef(vocabUid), (snap) => {
+      if (!isCurrentVocabOwner()) return;
       // A local Firestore echo is not a durable write. Do not let it alter the visible
       // notebook or clear the retry record; wait for the server-confirmed snapshot.
       if (snap.metadata.hasPendingWrites) return;
       const snapshotNotebook: VocabCard[] = [];
       const snapshotTombstones: string[] = [];
+      let invalidOwner = false;
       snap.docs.forEach(cardSnap => {
         const value: any = cardSnap.data() || {};
+        if (value.ownerUid !== vocabUid) { invalidOwner = true; return; }
         const id = String(value.id || cardSnap.id);
         if (value.deleted) snapshotTombstones.push(id);
         else snapshotNotebook.push({ ...value, id } as VocabCard);
       });
+      if (invalidOwner) { console.error("Vocabulary document owner mismatch; snapshot ignored."); return; }
       snapshotNotebook.sort((a, b) =>
         vocabCreatedAt(b) - vocabCreatedAt(a) || String(b.id).localeCompare(String(a.id))
       );
@@ -6951,10 +6960,10 @@ const applyWorkspaceSnapshot = (snap: any) => {
       const legacyTombstones = Array.isArray(me?.vocabTombstones) ? me.vocabTombstones : [];
       let notebook = snapshotNotebook;
       let tombstones = snapshotTombstones;
-      const shouldMigrateLegacy = snap.empty && !vocabMigrationAttemptedRef.current[vocabEmail]
+      const shouldMigrateLegacy = !snap.metadata.fromCache && snap.empty && !vocabMigrationAttemptedRef.current[vocabUid]
         && (legacyNotebook.length > 0 || legacyTombstones.length > 0);
 
-      if (shouldMigrateLegacy) vocabMigrationAttemptedRef.current[vocabEmail] = true;
+      if (shouldMigrateLegacy) vocabMigrationAttemptedRef.current[vocabUid] = true;
       if (shouldMigrateLegacy) {
         const merged = mergeVocabNotebook(
           snapshotNotebook,
@@ -6964,16 +6973,16 @@ const applyWorkspaceSnapshot = (snap: any) => {
         );
         notebook = merged.notebook;
         tombstones = merged.tombstones;
-        if (!vocabPersistInFlightRef.current[vocabEmail]) {
-          vocabPersistInFlightRef.current[vocabEmail] = true;
-          void persistVocabCards(vocabEmail, notebook, tombstones)
+        if (!vocabPersistInFlightRef.current[vocabUid]) {
+          vocabPersistInFlightRef.current[vocabUid] = true;
+          void persistVocabCards(vocabUid, notebook, tombstones, isCurrentVocabOwner)
             .catch(error => console.error("Dedicated vocab write failed; Firebase offline queue will retry:", error))
-            .finally(() => { vocabPersistInFlightRef.current[vocabEmail] = false; });
+            .finally(() => { vocabPersistInFlightRef.current[vocabUid] = false; });
         }
       }
 
-      if (snap.size > 0) vocabStoreReadyRef.current[vocabEmail] = true;
-      if (pending) {
+      if (snap.size > 0 && !snap.metadata.fromCache) vocabStoreReadyRef.current[vocabUid] = true;
+      if (pending && !snap.metadata.fromCache) {
         const serverCards = new Map(snapshotNotebook.map(card => [String(card.id), card]));
         const serverTombs = new Set(snapshotTombstones.map(String));
         const confirmedCards = pending.notebook.every((card: any) => {
@@ -6984,16 +6993,16 @@ const applyWorkspaceSnapshot = (snap: any) => {
         const confirmedDeletes = (pending.tombstones || []).every((id: any) => serverTombs.has(String(id)));
         if (confirmedCards && confirmedDeletes) {
           clearPendingVocabWrite();
-          vocabPendingRetryAttemptedRef.current[vocabEmail] = false;
-        } else if (!vocabPersistInFlightRef.current[vocabEmail]
-                   && !vocabPendingRetryAttemptedRef.current[vocabEmail]) {
+          vocabPendingRetryAttemptedRef.current[vocabUid] = false;
+        } else if (!vocabPersistInFlightRef.current[vocabUid]
+                   && !vocabPendingRetryAttemptedRef.current[vocabUid]) {
           // A prior tab may have closed before Firestore acknowledged its write. Retry once,
           // but keep the server-confirmed list visible until this retry is actually confirmed.
-          vocabPendingRetryAttemptedRef.current[vocabEmail] = true;
-          vocabPersistInFlightRef.current[vocabEmail] = true;
-          void persistVocabCards(vocabEmail, pending.notebook, pending.tombstones || [])
+          vocabPendingRetryAttemptedRef.current[vocabUid] = true;
+          vocabPersistInFlightRef.current[vocabUid] = true;
+          void persistVocabCards(vocabUid, pending.notebook, pending.tombstones || [], isCurrentVocabOwner)
             .catch(error => console.error("Dedicated vocab retry failed:", error))
-            .finally(() => { vocabPersistInFlightRef.current[vocabEmail] = false; });
+            .finally(() => { vocabPersistInFlightRef.current[vocabUid] = false; });
         }
       }
       setStudents(prev => prev.map(student =>
@@ -7002,6 +7011,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
           : student
       ));
     }, error => {
+      if (!isCurrentVocabOwner()) return;
       console.error("Dedicated vocab listener failed:", error);
     });
     return () => unsubVocab();
@@ -8029,7 +8039,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
         // Vocab đã chuyển sang collection riêng. Khi collection đã có dữ liệu xác nhận,
         // bỏ bản mirror cũ khỏi document tổng để nó không thể phình quá giới hạn hoặc bị ghi đè.
         const ownEmail = String(currentUser?.email || "").trim().toLowerCase();
-        if (userRole === "STUDENT" && ownEmail && vocabStoreReadyRef.current[ownEmail]
+        if (userRole === "STUDENT" && ownEmail && currentUser?.uid && vocabStoreReadyRef.current[currentUser.uid]
             && Array.isArray(finalUpdate.students)) {
           finalUpdate.students = finalUpdate.students.map((student: any) => {
             if (String(student?.email || "").trim().toLowerCase() !== ownEmail) return student;
@@ -8894,16 +8904,18 @@ const applyWorkspaceSnapshot = (snap: any) => {
   const saveMyVocabNotebook = async (notebook: VocabCard[], tombstones: string[] = []) => {
     const me = findMe();
     if (!me) return false;
-    const email = String(currentUser?.email || "").trim().toLowerCase();
-    if (!email) return false;
+    const uid = currentUser?.uid;
+    const vocabEpoch = accountEpochRef.current.epoch;
+    const isCurrentVocabOwner = () => !!uid && auth.currentUser?.uid === uid && accountEpochRef.current.epoch === vocabEpoch;
+    if (!isCurrentVocabOwner()) return false;
     // Do not raise the visible count optimistically. The collection is the canonical source;
     // the retry record survives a closed tab, but a card appears only after a server read-back.
     writePendingVocabWrite(notebook, tombstones);
-    vocabPersistInFlightRef.current[email] = true;
+    vocabPersistInFlightRef.current[uid!] = true;
     try {
       const previousCards = new Map((me.vocabNotebook || []).map(card => [String(card.id), card]));
       const previousTombstones = new Set((me.vocabTombstones || []).map(String));
-      const mustSeedCollection = !vocabStoreReadyRef.current[email];
+      const mustSeedCollection = !vocabStoreReadyRef.current[uid!];
       const changedCards = mustSeedCollection
         ? notebook
         : notebook.filter(card => {
@@ -8913,8 +8925,10 @@ const applyWorkspaceSnapshot = (snap: any) => {
       const changedTombstones = mustSeedCollection
         ? tombstones
         : tombstones.filter(id => !previousTombstones.has(String(id)));
-      await persistVocabCards(email, changedCards, changedTombstones);
-      const confirmed = await readVocabCardsFromServer(email);
+      await persistVocabCards(uid!, changedCards, changedTombstones, isCurrentVocabOwner);
+      if (!isCurrentVocabOwner()) return false;
+      const confirmed = await readVocabCardsFromServer(uid!);
+      if (!isCurrentVocabOwner()) return false;
       const confirmedCards = new Map(confirmed.notebook.map(card => [String(card.id), card]));
       const confirmedTombstones = new Set(confirmed.tombstones.map(String));
       const missingCard = notebook.some(card => {
@@ -8926,9 +8940,9 @@ const applyWorkspaceSnapshot = (snap: any) => {
       if (missingCard || missingTombstone) {
         throw new Error("Vocabulary write was not confirmed by Firestore.");
       }
-      vocabStoreReadyRef.current[email] = true;
+      vocabStoreReadyRef.current[uid!] = true;
       clearPendingVocabWrite();
-      vocabPendingRetryAttemptedRef.current[email] = false;
+      vocabPendingRetryAttemptedRef.current[uid!] = false;
       setStudents(prev => prev.map(student => student.id === me.id
         ? { ...student, vocabNotebook: confirmed.notebook, vocabTombstones: confirmed.tombstones }
         : student
@@ -8941,7 +8955,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
       console.error("Vocabulary write was not confirmed; retry record retained:", error);
       return false;
     } finally {
-      vocabPersistInFlightRef.current[email] = false;
+      vocabPersistInFlightRef.current[uid!] = false;
     }
   };
 
@@ -11587,16 +11601,19 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const writingLocalDraftKey = (quiz: Quiz, attemptId: string) =>
+    `ielts_writing_draft_uid_${currentUser?.uid || "anonymous"}_${writingDraftKey(currentUser?.email || "anonymous", quiz.id, attemptId)}`;
+  const legacyWritingLocalDraftKey = (quiz: Quiz, attemptId: string) =>
     `ielts_writing_draft_${writingDraftKey(currentUser?.email || "anonymous", quiz.id, attemptId)}`;
 
   const queueWritingDraftSave = (quiz: Quiz, answers: Record<string, any>, immediate = false) => {
-    if (!isWritingQuiz(quiz) || isPreview || !currentUser?.email || !writingAttemptIdRef.current) return Promise.resolve(true);
+    if (!isWritingQuiz(quiz) || isPreview || !currentUser?.uid || !currentUser.email || !writingAttemptIdRef.current) return Promise.resolve(true);
     const revision = ++writingRevisionRef.current;
     const draftEpoch = accountEpochRef.current.epoch;
     const draftOwner = currentUser;
     const payload = {
       quizId: quiz.id,
       attemptId: writingAttemptIdRef.current,
+      ownerUid: draftOwner.uid,
       ownerEmail: currentUser.email.toLowerCase(),
       answers,
       revision,
@@ -11611,7 +11628,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       if (!navigator.onLine) { setWritingSaveState("offline"); return false; }
       setWritingSaveState("saving");
       try {
-        await setDoc(doc(WRITING_DRAFTS_COLLECTION_REF, writingDraftKey(currentUser.email!, quiz.id, payload.attemptId)), payload, { merge: true });
+        await setDoc(doc(writingDraftsRef(draftOwner.uid), writingDraftKey(draftOwner.email!, quiz.id, payload.attemptId)), payload, { merge: true });
+        if (accountEpochRef.current.epoch !== draftEpoch || auth.currentUser?.uid !== draftOwner.uid) return false;
         if (writingRevisionRef.current === revision) setWritingSaveState("saved");
         return true;
       } catch (error) {
@@ -11633,20 +11651,37 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const restoreWritingDraft = async (quiz: Quiz, attemptId: string) => {
+    const draftUid = currentUser?.uid;
+    const draftEmail = String(currentUser?.email || "").toLowerCase();
+    const draftEpoch = accountEpochRef.current.epoch;
+    const isCurrentDraftOwner = () => !!draftUid && auth.currentUser?.uid === draftUid && accountEpochRef.current.epoch === draftEpoch;
+    if (!isCurrentDraftOwner()) return;
     const localKey = writingLocalDraftKey(quiz, attemptId);
     let localDraft: any = null;
     try { localDraft = JSON.parse(localStorage.getItem(localKey) || "null"); } catch {}
-    let remoteDraft: any = null;
-    if (currentUser?.email && navigator.onLine) {
+    if (!localDraft) {
+      // A prior version keyed its on-device journal by email. Recover it only for
+      // the currently authenticated email, then bind the copy to this UID.
       try {
-        const snapshot = await getDocFromServer(doc(WRITING_DRAFTS_COLLECTION_REF, writingDraftKey(currentUser.email, quiz.id, attemptId)));
-        if (snapshot.exists()) remoteDraft = snapshot.data();
+        const legacy = JSON.parse(localStorage.getItem(legacyWritingLocalDraftKey(quiz, attemptId)) || "null");
+        if (legacy?.ownerEmail === draftEmail && legacy?.quizId === quiz.id && legacy?.attemptId === attemptId) {
+          localDraft = { ...legacy, ownerUid: draftUid };
+          localStorage.setItem(localKey, JSON.stringify(localDraft));
+        }
+      } catch {}
+    }
+    let remoteDraft: any = null;
+    if (navigator.onLine) {
+      try {
+        const snapshot = await getDocFromServer(doc(writingDraftsRef(draftUid!), writingDraftKey(draftEmail, quiz.id, attemptId)));
+        if (snapshot.exists() && snapshot.data()?.ownerUid === draftUid) remoteDraft = snapshot.data();
       } catch (error) {
         console.warn("Writing draft restore deferred:", error);
       }
     }
+    if (!isCurrentDraftOwner()) return;
     const newest = [localDraft, remoteDraft]
-      .filter(item => item && item.submitted !== true && item.attemptId === attemptId)
+      .filter(item => item && item.ownerUid === draftUid && item.quizId === quiz.id && item.submitted !== true && item.attemptId === attemptId)
       .sort((a, b) => Number(b.revision || b.updatedAt || 0) - Number(a.revision || a.updatedAt || 0))[0];
     if (!newest || writingAttemptIdRef.current !== attemptId) return;
     writingRevisionRef.current = Math.max(writingRevisionRef.current, Number(newest.revision) || 0);
@@ -12166,10 +12201,11 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
           const attemptId = writingAttemptIdRef.current;
           try {
               localStorage.removeItem(writingLocalDraftKey(state.activeExam, attemptId));
+              localStorage.removeItem(legacyWritingLocalDraftKey(state.activeExam, attemptId));
               localStorage.removeItem(`ielts_writing_active_${String(currentUser?.email || "").toLowerCase()}_${state.activeExam.id}`);
           } catch {}
-          if (currentUser?.email && navigator.onLine) {
-              void deleteDoc(doc(WRITING_DRAFTS_COLLECTION_REF, writingDraftKey(currentUser.email, state.activeExam.id, attemptId))).catch(error => console.warn("Writing draft cleanup deferred:", error));
+          if (currentUser?.uid && currentUser.email && auth.currentUser?.uid === currentUser.uid && navigator.onLine) {
+              void deleteDoc(doc(writingDraftsRef(currentUser.uid), writingDraftKey(currentUser.email, state.activeExam.id, attemptId))).catch(error => console.warn("Writing draft cleanup deferred:", error));
           }
           writingAttemptIdRef.current = "";
       }
@@ -12268,10 +12304,11 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       const attemptId = writingAttemptIdRef.current;
       try {
         localStorage.removeItem(writingLocalDraftKey(exam, attemptId));
+        localStorage.removeItem(legacyWritingLocalDraftKey(exam, attemptId));
         localStorage.removeItem(`ielts_writing_active_${String(currentUser?.email || "").toLowerCase()}_${exam.id}`);
       } catch {}
-      if (currentUser?.email && navigator.onLine) {
-        void deleteDoc(doc(WRITING_DRAFTS_COLLECTION_REF, writingDraftKey(currentUser.email, exam.id, attemptId))).catch(() => {});
+      if (currentUser?.uid && currentUser.email && auth.currentUser?.uid === currentUser.uid && navigator.onLine) {
+        void deleteDoc(doc(writingDraftsRef(currentUser.uid), writingDraftKey(currentUser.email, exam.id, attemptId))).catch(() => {});
       }
       writingAttemptIdRef.current = "";
     }
