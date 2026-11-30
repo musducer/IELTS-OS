@@ -82,5 +82,57 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(rewards.award_vocabulary(self.db, 'a', payload, run_tx), first)
         self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 105)
 
+    def test_daily_seven_day_streak_and_equip_toggle_and_use_code_ledger(self):
+        self.db.rows['ielts_workspace/trung_linh_data'] = {'rewardCodes': []}
+        self.db.rows['ielts_students/a']['rewardMechanisms'].extend([
+            {'event': 'WEEKLY_STREAK', 'coins': 300, 'enabled': True},
+            {'event': 'GACHA_SPIN_COST', 'coins': 50, 'enabled': True},
+            {'event': 'GACHA_DUPLICATE_REFUND', 'coins': 20, 'enabled': True},
+            {'event': 'REVIEW_REWARD', 'coins': 25, 'enabled': True},
+        ])
+        self.db.rows['ielts_students/a']['profile'].update({
+            'currentStreak': 6,
+            'lastDailyClaimDay': '2023-11-14',
+            'debtMessage': 'Please pay tuition',
+        })
+        # 2023-11-15 in UTC+7
+        day7 = rewards.claim_daily(self.db, 'a', {'requestId': 'daily_7'}, run_tx, now_ms=1700020000000)
+        self.assertEqual((day7['currentStreak'], day7['streakBonus'], day7['awardedCoins']), (7, 300, 320))
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 420)
+        # Equip then toggle unequip
+        eq1 = rewards.equip_reward(self.db, 'a', {'requestId': 'eq_1', 'itemId': 'gold'}, run_tx)
+        self.assertEqual(eq1['equipped'], 'Giao diện: Hoàng Kim')
+        eq2 = rewards.equip_reward(self.db, 'a', {'requestId': 'eq_2', 'itemId': 'gold'}, run_tx)
+        self.assertIsNone(eq2['equipped'])
+        # Use consumable returns server code and records ledger entry
+        rewards.purchase_reward(self.db, 'a', {'requestId': 'buy_milo', 'itemId': 'milo'}, run_tx)
+        used = rewards.use_reward(self.db, 'a', {'requestId': 'use_milo', 'itemId': 'milo'}, run_tx)
+        self.assertTrue(used['code'].startswith('OS-'))
+        self.assertEqual(self.db.rows['ielts_workspace/trung_linh_data']['rewardCodes'][0]['code'], used['code'])
+        # Gacha deducts cost & uses server RNG
+        gacha = rewards.spin_gacha(self.db, 'a', {'requestId': 'gacha_1'}, run_tx)
+        self.assertIn(gacha['outcomeType'], ('PERMANENT', 'CONSUMABLE', 'NONE'))
+        self.assertEqual(rewards.spin_gacha(self.db, 'a', {'requestId': 'gacha_1'}, run_tx), gacha)
+        # Review reward once per submitted result
+        self.db.rows['ielts_students/a']['results'] = [{'id': 'res_1', 'studentId': 'student-a'}]
+        rev = rewards.claim_review_reward(self.db, 'a', {'requestId': 'rev_1', 'resultId': 'res_1'}, run_tx)
+        self.assertEqual(rev['awardedCoins'], 25)
+        with self.assertRaises(rewards.RewardCommandError):
+            rewards.claim_review_reward(self.db, 'a', {'requestId': 'rev_2', 'resultId': 'res_1'}, run_tx)
+        # Vocab game daily cap of 3
+        for idx in range(3):
+            rewards.award_vocab_game(self.db, 'a', {'requestId': f'vg_{idx}', 'correctCount': 10}, run_tx, now_ms=1700020000000)
+        with self.assertRaises(rewards.RewardCommandError):
+            rewards.award_vocab_game(self.db, 'a', {'requestId': 'vg_4', 'correctCount': 10}, run_tx, now_ms=1700020000000)
+        # Debt ack, notifications ack-all, session presence, error DNA
+        rewards.acknowledge_debt(self.db, 'a', {'requestId': 'debt_1'}, run_tx)
+        self.assertNotIn('debtMessage', self.db.rows['ielts_students/a']['profile'])
+        rewards.acknowledge_notifications_all(self.db, 'a', {'requestId': 'nack_all_1'}, run_tx)
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['pendingNotifications'], [])
+        rewards.update_session_presence(self.db, 'a', {'requestId': 'sess_1', 'currentSessionId': 'dev-1', 'activeExamId': 'exam1'}, run_tx)
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['activeExamId'], 'exam1')
+        rewards.save_error_dna(self.db, 'a', {'requestId': 'dna_1', 'errorDna': {'signature': 'v2_abc', 'coins': 999999}}, run_tx)
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['errorDna'], {'signature': 'v2_abc'})
+
 
 if __name__ == '__main__': unittest.main()

@@ -28,7 +28,16 @@ import type {
 import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
-import { fetchStudentBootstrap, type StudentBootstrap } from "./studentApi";
+import {
+  fetchStudentBootstrap,
+  studentRequest,
+  StudentApiError,
+  makeStudentCommandId,
+  enqueueStudentCommand,
+  flushStudentCommandQueue,
+  teacherRefreshProjections,
+  type StudentBootstrap,
+} from "./studentApi";
 const WritingFeedback = React.lazy(() => import("./WritingFeedback"));
 import {
   DEFAULT_GIFT_CATALOG,
@@ -4278,6 +4287,111 @@ export default function IeltsSupremeOS() {
   const [keyEditingQuiz, setKeyEditingQuiz] = useState<Quiz | null>(null);
   const [activeExam, setActiveExam] = useState<Quiz | null>(null);
   const [pendingExamState, setPendingExamState] = useState<{quiz: Quiz, isPreview: boolean, isStudentTestUI: boolean} | null>(null);
+  const refreshStudentViewRef = useRef<(() => Promise<void>) | null>(null);
+  const activeAttemptIdRef = useRef<string>("");
+  const activeAttemptRevisionRef = useRef<number>(0);
+  const activeAttemptPasscodeRef = useRef<string>("");
+  const attemptSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const attemptAutosaveTimerRef = useRef<number | null>(null);
+  const teacherRefreshTimerRef = useRef<number | null>(null);
+  const dailyClaimInFlightRef = useRef<boolean>(false);
+  const studentArenaInFlightRef = useRef<boolean>(false);
+
+  const isStudentUidMode = () => userRole === "STUDENT" && Boolean(currentUser?.uid);
+
+  const runStudentCommand = async <T = any>(
+    path: string,
+    method: "GET" | "POST" | "PUT",
+    payload?: Record<string, unknown>,
+    options?: { queueOffline?: boolean; commandId?: string },
+  ): Promise<T & { __queued?: boolean }> => {
+    const uid = currentUser?.uid;
+    const epoch = accountEpochRef.current.epoch;
+    if (!uid || auth.currentUser?.uid !== uid) throw new Error("Account changed");
+    const cmdId = options?.commandId || String(payload?.requestId || payload?.attemptId || makeStudentCommandId("cmd"));
+    if (options?.queueOffline && method !== "GET" && !navigator.onLine) {
+      enqueueStudentCommand(uid, { id: cmdId, path, method, payload: payload || {} });
+      return { __queued: true } as T & { __queued?: boolean };
+    }
+    try {
+      const result = await studentRequest<T>(
+        uid,
+        async () => ({ uid, token: await currentUser!.getIdToken() }),
+        () => (accountEpochRef.current.epoch === epoch ? auth.currentUser?.uid || null : null),
+        path,
+        method,
+        payload,
+        fetch,
+        getApiBase(),
+      );
+      return result as T & { __queued?: boolean };
+    } catch (error) {
+      const isTransport = !navigator.onLine || error instanceof TypeError || (error instanceof StudentApiError && error.status >= 500);
+      if (options?.queueOffline && method !== "GET" && isTransport && accountEpochRef.current.epoch === epoch && auth.currentUser?.uid === uid) {
+        enqueueStudentCommand(uid, { id: cmdId, path, method, payload: payload || {} });
+        return { __queued: true } as T & { __queued?: boolean };
+      }
+      throw error;
+    }
+  };
+
+  const hydrateQuizForStudentReview = async (baseQuiz: Quiz, attemptId: string): Promise<Quiz> => {
+    const review = await runStudentCommand<{
+      publicExam?: Quiz;
+      correctAnswers?: Record<string, any>;
+      explanations?: Record<string, Record<string, any>>;
+      transcript?: string;
+      sections?: Array<Record<string, any>>;
+    }>(`/api/student/attempts/${encodeURIComponent(attemptId)}/review`, "GET");
+    const effectiveBase: Quiz = review?.publicExam ? { ...baseQuiz, ...review.publicExam } : baseQuiz;
+    const keys = review?.correctAnswers || {};
+    const expls = review?.explanations || {};
+    const mergeQuestion = (q: any) => {
+      if (!q || q.id == null) return q;
+      const qid = String(q.id);
+      return {
+        ...q,
+        ...(Object.prototype.hasOwnProperty.call(keys, qid) ? { correctAnswer: keys[qid] } : {}),
+        ...(expls[qid] ? expls[qid] : {}),
+      };
+    };
+    const mergedQuestions = Array.isArray(effectiveBase.questions) ? effectiveBase.questions.map(mergeQuestion) : effectiveBase.questions;
+    const reviewSections = Array.isArray(review?.sections) ? review.sections : [];
+    const mergedSections = Array.isArray(effectiveBase.sections)
+      ? effectiveBase.sections.map((sec: any, idx: number) => {
+          const revSec = reviewSections[idx] || {};
+          return {
+            ...sec,
+            ...(revSec.transcript ? { transcript: revSec.transcript } : {}),
+            ...(Array.isArray(sec.questions) ? { questions: sec.questions.map(mergeQuestion) } : {}),
+          };
+        })
+      : effectiveBase.sections;
+    return normalizeExamSections({
+      ...effectiveBase,
+      questions: mergedQuestions,
+      sections: mergedSections,
+      ...(review?.transcript ? { transcript: review.transcript } : {}),
+    });
+  };
+
+  const scheduleTeacherProjectionRefresh = () => {
+    if (userRole !== "TEACHER" || !currentUser?.uid) return;
+    if (teacherRefreshTimerRef.current !== null) window.clearTimeout(teacherRefreshTimerRef.current);
+    const uid = currentUser.uid;
+    const epoch = accountEpochRef.current.epoch;
+    teacherRefreshTimerRef.current = window.setTimeout(() => {
+      teacherRefreshTimerRef.current = null;
+      if (accountEpochRef.current.epoch !== epoch || auth.currentUser?.uid !== uid || !navigator.onLine) return;
+      void teacherRefreshProjections(
+        uid,
+        async () => ({ uid, token: await currentUser.getIdToken() }),
+        () => (accountEpochRef.current.epoch === epoch ? auth.currentUser?.uid || null : null),
+        fetch,
+        getApiBase(),
+      ).catch(err => console.warn("Background student projection refresh skipped:", err));
+    }, 1500);
+  };
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -5539,7 +5653,11 @@ export default function IeltsSupremeOS() {
                   });
                   const nx = students.map(s => s.id === meLocal.id ? { ...s, pendingNotifications: [] } : s);
                   setStudents(nx as Student[]);
-                  syncData({ students: nx });
+                  if (isStudentUidMode()) {
+                      void runStudentCommand("/api/student/rewards/notifications/ack-all", "POST", { requestId: makeStudentCommandId("nack") }, { queueOffline: true }).catch(err => console.warn("Notification ack failed:", err));
+                  } else {
+                      syncData({ students: nx });
+                  }
               };
 
               if (Notification.permission === "granted") {
@@ -5860,6 +5978,7 @@ export default function IeltsSupremeOS() {
       // (Tránh write-storm ghi bằng state cũ -> đây từng là nguồn làm bay mất quà permanents.)
 
       const today = new Date().toLocaleDateString("vi-VN");
+      const vnDateIso = new Date(getTrueTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
       let shouldUpdate = shouldForceSyncSession;
       let newStreak = meLocal.currentStreak || 0;
       let newCoins = meLocal.coins || 0;
@@ -5869,6 +5988,48 @@ export default function IeltsSupremeOS() {
       if (meLocal.activeExamId && meLocal.currentSessionId === localSessionId && !activeExam) {
           newActiveExamId = undefined;
           shouldUpdate = true;
+      }
+
+      if (isStudentUidMode()) {
+          if (shouldForceSyncSession || newActiveExamId !== meLocal.activeExamId) {
+              const nx = students.map(s => s.id === meLocal.id ? { ...s, currentSessionId: localSessionId || undefined, sessionClaimedAt: newSessionClaimedAt, activeExamId: newActiveExamId } : s);
+              setStudents(nx);
+              void runStudentCommand("/api/student/profile/session", "POST", {
+                  requestId: makeStudentCommandId("sess"),
+                  currentSessionId: localSessionId || undefined,
+                  activeExamId: newActiveExamId ?? null,
+              }).catch(err => console.warn("Session presence update failed:", err));
+          }
+          if (meLocal.lastLoginDate !== today && (meLocal as any).lastDailyClaimDay !== vnDateIso && !hasClaimedDaily && !dailyClaimInFlightRef.current) {
+              dailyClaimInFlightRef.current = true;
+              setHasClaimedDaily(true);
+              void runStudentCommand("/api/student/rewards/daily", "POST", {
+                  requestId: `daily_${vnDateIso}`,
+              }).then((resp: any) => {
+                  const awarded = Number(resp?.awardedCoins) || 0;
+                  const streak = Number(resp?.currentStreak) || 1;
+                  const dailyPart = Number(resp?.dailyCoins) || awarded;
+                  const streakBonus = Number(resp?.streakBonus) || 0;
+                  setStudents(prev => prev.map(s => s.id === meLocal.id ? {
+                      ...s,
+                      coins: typeof resp?.coins === "number" ? resp.coins : (s.coins || 0) + awarded,
+                      lastLoginDate: resp?.lastLoginDate || today,
+                      lastDailyClaimDay: resp?.day || vnDateIso,
+                      currentStreak: streak,
+                  } : s));
+                  let msg = `DAILY ATTENDANCE: +${dailyPart} Coins\n Current streak: ${streak} days.`;
+                  if (streakBonus > 0) msg += `\n 7-DAY STREAK BONUS: +${streakBonus} Coins!`;
+                  alert(msg);
+              }).catch((err: any) => {
+                  if (!(err instanceof StudentApiError && err.status === 409)) {
+                      setHasClaimedDaily(false);
+                      console.warn("Daily attendance claim deferred:", err);
+                  }
+              }).finally(() => {
+                  dailyClaimInFlightRef.current = false;
+              });
+          }
+          return;
       }
 
       if (meLocal.lastLoginDate !== today && !hasClaimedDaily) {
@@ -5917,7 +6078,11 @@ export default function IeltsSupremeOS() {
       const currentEmail = (currentUser?.email || "").toLowerCase();
       const nx = students.map(s => (s.email || "").toLowerCase() === currentEmail ? { ...s, debtMessage: undefined } : s);
       setStudents(nx);
-      syncData({ students: nx });
+      if (isStudentUidMode()) {
+          void runStudentCommand("/api/student/profile/ack-debt", "POST", { requestId: makeStudentCommandId("debt") }, { queueOffline: true }).catch(err => console.warn("Debt ack failed:", err));
+      } else {
+          syncData({ students: nx });
+      }
   };
 
   const [stQuizSearch, setStQuizSearch] = useState("");
@@ -6688,6 +6853,14 @@ useEffect(() => {
             if (!restoreSameUidView()) throw new Error("Offline view unavailable");
             return;
           }
+          await flushStudentCommandQueue(
+            currentUser.uid,
+            async () => ({ uid: currentUser.uid, token: await currentUser.getIdToken() }),
+            () => (isCurrentAccount() ? auth.currentUser?.uid || null : null),
+            fetch,
+            getApiBase(),
+          );
+          if (disposed || !isCurrentAccount()) return;
           const view = await fetchStudentBootstrap(
             currentUser.uid,
             async () => ({ uid: currentUser.uid, token: await currentUser.getIdToken() }),
@@ -6708,6 +6881,7 @@ useEffect(() => {
           refreshing = false;
         }
       };
+      refreshStudentViewRef.current = refreshStudent;
       const onStudentForeground = () => { void refreshStudent(); };
       const onStudentVisibility = () => {
         if (document.visibilityState === "visible") void refreshStudent();
@@ -6721,6 +6895,7 @@ useEffect(() => {
       }, 45000);
       return () => {
         disposed = true;
+        if (refreshStudentViewRef.current === refreshStudent) refreshStudentViewRef.current = null;
         controller.abort();
         clearInterval(timeSyncInterval);
         window.clearInterval(studentRefreshTimer);
@@ -7442,20 +7617,36 @@ const applyWorkspaceSnapshot = (snap: any) => {
         // Cập nhật trạng thái Live Arena mỗi 5 giây
         const examUser = state.currentUser;
         if (exactTimeLeft > 0 && exactTimeLeft % 5 === 0 && !state.isPreview && examUser) {
-            setLiveSessions(prev => {
-                const ansCount = Object.keys(state.examAnswers).filter(k => state.examAnswers[k] !== undefined && state.examAnswers[k] !== "").length;
-                const pct = Math.round((ansCount / state.activeExam!.questions.length) * 100);
-                const me = state.students.find(s => s.email?.toLowerCase() === examUser.email?.toLowerCase());
-                const newSession: LiveSession = {
-                    id: examUser.email || "unknown", studentId: me?.id || "unknown", studentName: me?.name || examUser.email?.split('@')[0] || "Student",
-                    quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: state.activeExam!.questions.length,
-                    lastUpdate: getRealTime(), isCheating: state.examCheatCount > 0, progressPct: pct
-                };
-                const nx = prev.filter(x => x.id !== newSession.id);
-                nx.push(newSession);
-                syncLiveArena(nx);
-                return nx;
-            });
+            if (isStudentUidMode()) {
+                const attemptId = activeAttemptIdRef.current;
+                if (attemptId && !studentArenaInFlightRef.current && navigator.onLine) {
+                    studentArenaInFlightRef.current = true;
+                    void runStudentCommand("/api/student/arena/heartbeat", "POST", {
+                        requestId: makeStudentCommandId("hb"),
+                        attemptId,
+                        isCheating: state.examCheatCount > 0,
+                    }).then((session: any) => {
+                        if (session && session.studentId) setLiveSessions([session as LiveSession]);
+                    }).catch(() => {}).finally(() => {
+                        studentArenaInFlightRef.current = false;
+                    });
+                }
+            } else {
+                setLiveSessions(prev => {
+                    const ansCount = Object.keys(state.examAnswers).filter(k => state.examAnswers[k] !== undefined && state.examAnswers[k] !== "").length;
+                    const pct = Math.round((ansCount / state.activeExam!.questions.length) * 100);
+                    const me = state.students.find(s => s.email?.toLowerCase() === examUser.email?.toLowerCase());
+                    const newSession: LiveSession = {
+                        id: examUser.email || "unknown", studentId: me?.id || "unknown", studentName: me?.name || examUser.email?.split('@')[0] || "Student",
+                        quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: state.activeExam!.questions.length,
+                        lastUpdate: getRealTime(), isCheating: state.examCheatCount > 0, progressPct: pct
+                    };
+                    const nx = prev.filter(x => x.id !== newSession.id);
+                    nx.push(newSession);
+                    syncLiveArena(nx);
+                    return nx;
+                });
+            }
         }
 
         // Xử lý hết giờ
@@ -8173,7 +8364,10 @@ const applyWorkspaceSnapshot = (snap: any) => {
       }
     }
   };
-  const syncLiveArena = async (sessions: LiveSession[]) => { try { await setDoc(LIVE_DOC_REF, { sessions }, { merge: true }); } catch (error) {} };
+  const syncLiveArena = async (sessions: LiveSession[]) => {
+    if (userRole === "STUDENT") return;
+    try { await setDoc(LIVE_DOC_REF, { sessions }, { merge: true }); } catch (error) {}
+  };
 
   // GIÁO VIÊN: tra cứu mã thưởng trong sổ cái (chống photoshop — mã giả sẽ không tồn tại)
   const handleVerifyCode = () => {
@@ -10982,7 +11176,14 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
         setStudents(prev => {
           const next = prev.map(s => s.id === sid ? { ...s, errorDna: updatedDna } : s);
-          void syncData({ students: next });
+          if (isStudentUidMode()) {
+            void runStudentCommand("/api/student/profile/error-dna", "POST", {
+              requestId: makeStudentCommandId("dna"),
+              errorDna: updatedDna as unknown as Record<string, unknown>,
+            }, { queueOffline: true }).catch(err => console.warn("Error DNA save deferred:", err));
+          } else {
+            void syncData({ students: next });
+          }
           return next;
         });
       }
@@ -11563,23 +11764,62 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     if (!document.fullscreenElement) { enter(); return; }
     if (refresh && !fillsScreen) document.exitFullscreen().catch(() => {}).finally(enter);
   };
-  const startRealExamPackage = (pkg: RealExamPackage) => {
+  const startRealExamPackage = async (pkg: RealExamPackage) => {
     const me = students.find(s => s.email?.toLowerCase() === currentUser?.email?.toLowerCase());
     if (!me || !pkg.active) return;
     const now = getRealTime();
     if (pkg.scheduledStart && now < parseVNTime(pkg.scheduledStart)) { alert("This exam package has not opened yet."); return; }
     if (pkg.scheduledEnd && now > parseVNTime(pkg.scheduledEnd)) { alert("This exam package is closed."); return; }
     if (!isPackageVisibleToStudent(pkg, me)) return;
-    if (pkg.passcode) {
-      const pass = prompt("Enter package passcode:");
-      if (pass !== pkg.passcode) { alert("Passcode is not correct."); return; }
-    }
     let session: RealExamSession | null = realExamSession?.packageId === pkg.id ? realExamSession : null;
     if (!session) {
       try {
         const saved = JSON.parse(localStorage.getItem(realExamSessionKey()) || "null");
         if (saved?.packageId === pkg.id) session = saved;
       } catch (error) {}
+    }
+    if (isStudentUidMode()) {
+      if (!session) {
+        const pkgAttemptId = makeStudentCommandId("pkg");
+        let passcode: string | undefined = undefined;
+        let started: any = null;
+        for (let tries = 0; tries < 2; tries++) {
+          try {
+            started = await runStudentCommand("/api/student/packages/start", "POST", {
+              packageId: pkg.id,
+              packageAttemptId: pkgAttemptId,
+              ...(passcode !== undefined ? { passcode } : {}),
+            });
+            break;
+          } catch (err: any) {
+            if (tries === 0 && err instanceof StudentApiError && err.status === 403 && /unavailable/i.test(err.detail)) {
+              const entered = prompt("Enter package passcode:");
+              if (entered === null) return;
+              passcode = entered;
+              continue;
+            }
+            alert(err?.detail || err?.message || "Unable to start exam package.");
+            return;
+          }
+        }
+        if (!started) return;
+        session = {
+          packageId: pkg.id,
+          packageAttemptId: String(started.packageAttemptId || pkgAttemptId),
+          testTakerId: String(started.testTakerId || makeTestTakerId()),
+          completedQuizIds: [],
+          startedAt: Number(started.startedAt) || Date.now(),
+        };
+      }
+      setRealExamSession(session);
+      persistRealExamSession(session);
+      setPortalTab("exams");
+      requestRealExamFullscreen();
+      return;
+    }
+    if (pkg.passcode) {
+      const pass = prompt("Enter package passcode:");
+      if (pass !== pkg.passcode) { alert("Passcode is not correct."); return; }
     }
     if (!session) {
       const previousAttempts = new Set(
@@ -11819,12 +12059,14 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     });
   };
 
-  const startExam = (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+  const startExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
       if (bannedIps.includes(studentIp) && !isTeacherPreview && !isStudentTestUI) { alert("ACCESS DENIED. Your IP has been banned from taking exams."); return; }
       const isQuestLaunch = Boolean(quiz.questContext);
       const isRealExamLaunch = Boolean(quiz.realExamContext);
       const deliveryPolicy = getDeliveryPolicy(quiz);
-      
+      let resolvedQuiz: Quiz = quiz;
+      let enteredPasscode = "";
+
       if (!isTeacherPreview && !isStudentTestUI) {
           const now = getRealTime();
           if (!isQuestLaunch && !isRealExamLaunch && quiz.scheduledStart && now < parseVNTime(quiz.scheduledStart)) { alert(tx("Bài thi này chưa tới giờ mở!", "This exam has not started yet!")); return; }
@@ -11838,14 +12080,40 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   return;
               }
           }
-          
-          if (!isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
+
+          if (isStudentUidMode() && ((quiz as any).contentLocked === true || (!Array.isArray(quiz.questions) || quiz.questions.length === 0) && !isWritingQuiz(quiz))) {
+              if (!isQuestLaunch && !isRealExamLaunch) {
+                  const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
+                  if (pass === null) return;
+                  enteredPasscode = pass;
+              }
+              try {
+                  const contentPayload: Record<string, unknown> = {
+                      ...(enteredPasscode ? { passcode: enteredPasscode } : {}),
+                      ...(quiz.realExamContext ? {
+                          realExamPackageId: quiz.realExamContext.packageId,
+                          realExamAttemptId: quiz.realExamContext.packageAttemptId,
+                      } : {}),
+                  };
+                  const loadedContent = await runStudentCommand<Quiz>(`/api/student/exams/${encodeURIComponent(quiz.id)}/content`, "POST", contentPayload);
+                  resolvedQuiz = {
+                      ...quiz,
+                      ...loadedContent,
+                      ...(quiz.questContext ? { questContext: quiz.questContext } : {}),
+                      ...(quiz.realExamContext ? { realExamContext: quiz.realExamContext } : {}),
+                  };
+              } catch (err: any) {
+                  alert(err?.detail || err?.message || tx("Không thể mở nội dung đề thi (sai mã bảo vệ hoặc chưa tới giờ mở).", "Unable to unlock exam content (incorrect passcode or exam not open)."));
+                  return;
+              }
+          } else if (!isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
               const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
               if (pass !== quiz.passcode) { alert(tx("Mã bảo vệ không đúng!", "Incorrect passcode!")); return; }
+              enteredPasscode = pass;
           }
 
           if (currentUser && !isQuestLaunch && !isRealExamLaunch) {
-              const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id);
+              const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id && !r.topicAssignmentId && !r.realExamPackageId);
               if (!deliveryPolicy.isPractice && myHistory.length >= deliveryPolicy.maxAttempts) {
                   alert(tx(`Bạn đã hết số lần làm bài! (Tối đa ${deliveryPolicy.maxAttempts} lần)`, `You have used all available attempts! (Maximum ${deliveryPolicy.maxAttempts} attempts)`));
                   return;
@@ -11853,11 +12121,12 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
           }
       }
 
+      activeAttemptPasscodeRef.current = enteredPasscode;
       // Khôi phục lại màn hình chờ (Instructions)
-      setPendingExamState({ quiz: stripExamExplanations(normalizeExamSections(quiz)), isPreview: isTeacherPreview, isStudentTestUI });
+      setPendingExamState({ quiz: stripExamExplanations(normalizeExamSections(resolvedQuiz)), isPreview: isTeacherPreview, isStudentTestUI });
   };
 
-  const startTopicQuestNode = (assignment: TopicAssignment, node: QuestNodeConfig) => {
+  const startTopicQuestNode = async (assignment: TopicAssignment, node: QuestNodeConfig) => {
       const questTx = (vi: string, en: string) => i18n.language === 'vi' ? vi : en;
       const me = students.find(student => student.email?.toLowerCase() === currentUser?.email?.toLowerCase());
       const nodeIndex = assignment.nodes.findIndex(item => item.id === node.id);
@@ -11874,7 +12143,16 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
             : questTx('Chặng này hiện chưa mở hoặc đã đóng.', 'This step is not open or has already closed.'));
           return;
       }
-      const sourceQuiz = quizzes.find(quiz => quiz.id === node.testId);
+      let sourceQuiz = quizzes.find(quiz => quiz.id === node.testId);
+      if (sourceQuiz && isStudentUidMode() && ((sourceQuiz as any).contentLocked === true || !Array.isArray(sourceQuiz.questions) || !sourceQuiz.questions.length)) {
+          try {
+              const unlocked = await runStudentCommand<Quiz>(`/api/student/exams/${encodeURIComponent(sourceQuiz.id)}/content`, "POST", {});
+              sourceQuiz = { ...sourceQuiz, ...unlocked };
+          } catch (err: any) {
+              alert(err?.detail || err?.message || questTx('Không thể tải nội dung đề cho chặng này.', 'Unable to load the source test for this step.'));
+              return;
+          }
+      }
       if (!sourceQuiz || !Array.isArray(sourceQuiz.questions) || !sourceQuiz.questions.length) {
           alert(questTx('Đề gốc của chặng này không còn khả dụng. Hãy báo giáo viên.', 'The source test for this step is unavailable. Please contact your teacher.'));
           return;
@@ -11899,7 +12177,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       setQuestLaunchLoading(node.id);
       window.setTimeout(() => {
           setQuestLaunchLoading(null);
-          startExam(questQuiz, false, false);
+          void startExam(questQuiz, false, false);
       }, 180);
   };
 
@@ -11924,7 +12202,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       return { ...quiz, sections: rebuilt };
   };
 
-  const confirmStartExam = (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+  const confirmStartExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
       if (isTouchAudioHost()) void warmAndroidAudioPath();
       const a = audioRef.current;
       if (a && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
@@ -11942,12 +12220,62 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       const now = getRealTime();
       const delayTimerUntilAudioPlay = shouldDelayListeningExamTimer(quizToLoad, isPreviewMode);
 
+      let serverAttemptId = "";
+      if (isStudentUidMode() && !isPreviewMode) {
+          if (isWritingQuiz(quizToLoad)) {
+              const sessionKey = `ielts_writing_active_${String(currentUser?.email || "preview").toLowerCase()}_${quizToLoad.id}`;
+              try { serverAttemptId = String(JSON.parse(localStorage.getItem(sessionKey) || "null")?.attemptId || ""); } catch {}
+              if (!serverAttemptId) serverAttemptId = makeStudentCommandId("writing");
+          } else {
+              serverAttemptId = makeStudentCommandId(quizToLoad.questContext ? "quest" : "att");
+          }
+          try {
+              if (quizToLoad.questContext) {
+                  const started = await runStudentCommand<any>("/api/student/quest/start", "POST", {
+                      assignmentId: quizToLoad.questContext.topicAssignmentId,
+                      nodeId: quizToLoad.questContext.nodeId,
+                      attemptId: serverAttemptId,
+                  });
+                  activeAttemptIdRef.current = String(started?.attemptId || serverAttemptId);
+                  activeAttemptRevisionRef.current = Number(started?.revision) || 0;
+              } else {
+                  const started = await runStudentCommand<any>("/api/student/attempts/start", "POST", {
+                      examId: quizToLoad.id,
+                      attemptId: serverAttemptId,
+                      ...(activeAttemptPasscodeRef.current ? { passcode: activeAttemptPasscodeRef.current } : {}),
+                      ...(quizToLoad.realExamContext ? {
+                          realExamPackageId: quizToLoad.realExamContext.packageId,
+                          realExamAttemptId: quizToLoad.realExamContext.packageAttemptId,
+                      } : {}),
+                  });
+                  activeAttemptIdRef.current = String(started?.attemptId || serverAttemptId);
+                  activeAttemptRevisionRef.current = Number(started?.revision) || 0;
+              }
+              const localSid = localStorage.getItem("ielts_os_device_session") || undefined;
+              void runStudentCommand("/api/student/profile/session", "POST", {
+                  requestId: makeStudentCommandId("sess"),
+                  currentSessionId: localSid,
+                  activeExamId: quizToLoad.id,
+              }).catch(() => {});
+          } catch (err: any) {
+              activeAttemptIdRef.current = "";
+              activeAttemptRevisionRef.current = 0;
+              alert(err?.detail || err?.message || tx("Không thể bắt đầu bài thi từ máy chủ. Vui lòng thử lại.", "Unable to start exam on server. Please try again."));
+              return;
+          }
+      } else {
+          activeAttemptIdRef.current = "";
+          activeAttemptRevisionRef.current = 0;
+      }
+
       setExamAnswers({});
       if (isWritingQuiz(quizToLoad)) {
           const sessionKey = `ielts_writing_active_${String(currentUser?.email || "preview").toLowerCase()}_${quizToLoad.id}`;
-          let attemptId = "";
-          try { attemptId = String(JSON.parse(localStorage.getItem(sessionKey) || "null")?.attemptId || ""); } catch {}
-          if (!attemptId || isPreviewMode) attemptId = `writing_${quizToLoad.id}_${getTrueTime()}_${Math.random().toString(36).slice(2, 8)}`;
+          let attemptId = serverAttemptId;
+          if (!attemptId) {
+              try { attemptId = String(JSON.parse(localStorage.getItem(sessionKey) || "null")?.attemptId || ""); } catch {}
+              if (!attemptId || isPreviewMode) attemptId = `writing_${quizToLoad.id}_${getTrueTime()}_${Math.random().toString(36).slice(2, 8)}`;
+          }
           writingAttemptIdRef.current = attemptId;
           writingRevisionRef.current = 0;
           setWritingSaveState("idle");
@@ -11983,6 +12311,41 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
           document.documentElement.requestFullscreen().catch(e => console.log(e));
       }
   };
+
+  // Debounced server-side attempt autosave for authenticated student attempts (UID-scoped).
+  useEffect(() => {
+      if (!isStudentUidMode() || !activeExam || isPreview) return;
+      const attemptId = activeAttemptIdRef.current;
+      if (!attemptId) return;
+      if (attemptAutosaveTimerRef.current !== null) window.clearTimeout(attemptAutosaveTimerRef.current);
+      const snapshotAnswers = { ...examAnswers };
+      const saveEpoch = accountEpochRef.current.epoch;
+      attemptAutosaveTimerRef.current = window.setTimeout(() => {
+          attemptAutosaveTimerRef.current = null;
+          if (!navigator.onLine || accountEpochRef.current.epoch !== saveEpoch || activeAttemptIdRef.current !== attemptId) return;
+          const runSave = async () => {
+              if (accountEpochRef.current.epoch !== saveEpoch || activeAttemptIdRef.current !== attemptId) return;
+              try {
+                  setSaveStatus("Saving...");
+                  const resp = await runStudentCommand<{ revision: number }>(
+                      `/api/student/attempts/${encodeURIComponent(attemptId)}/draft`,
+                      "PUT",
+                      { revision: activeAttemptRevisionRef.current, answers: snapshotAnswers },
+                  );
+                  if (typeof resp?.revision === "number") activeAttemptRevisionRef.current = resp.revision;
+                  setSaveStatus("Saved");
+              } catch (err) {
+                  console.warn("Student attempt autosave deferred:", err);
+                  setSaveStatus("Saved locally");
+              }
+          };
+          const task = attemptSaveChainRef.current.then(runSave, runSave);
+          attemptSaveChainRef.current = task.then(() => undefined, () => undefined);
+      }, 1500);
+      return () => {
+          if (attemptAutosaveTimerRef.current !== null) window.clearTimeout(attemptAutosaveTimerRef.current);
+      };
+  }, [activeExam?.id, examAnswers, isPreview, userRole]);
 
 
   const _toggleFlag = (qId: string) => setFlaggedQuestions(p => p.includes(qId) ? p.filter(x => x !== qId) : [...p, qId]);
@@ -12053,6 +12416,210 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       const node = assignment && questContext
         ? assignment.nodes.find(item => item.id === questContext.nodeId)
         : undefined;
+      const questTx = (vi: string, en: string) => i18n.language === 'vi' ? vi : en;
+
+      if (isStudentUidMode()) {
+          const examSnapshot = state.activeExam;
+          const answersSnapshot = { ...state.examAnswers };
+          const cheatSnapshot = state.examCheatCount;
+          const flaggedSnapshot = [...state.flaggedQuestions];
+          const scratchpadSnapshot = state.scratchpadText;
+          const attemptId = activeAttemptIdRef.current || (writingExam && writingAttemptIdRef.current ? writingAttemptIdRef.current : makeStudentCommandId("att"));
+          const submitStudentFlow = async () => {
+              if (attemptAutosaveTimerRef.current !== null) {
+                  window.clearTimeout(attemptAutosaveTimerRef.current);
+                  attemptAutosaveTimerRef.current = null;
+              }
+              try {
+                  await Promise.race([attemptSaveChainRef.current, new Promise(resolve => window.setTimeout(resolve, 2500))]);
+              } catch {}
+              let submitResp: any = null;
+              try {
+                  submitResp = await runStudentCommand<any>(
+                      `/api/student/attempts/${encodeURIComponent(attemptId)}/submit`,
+                      "POST",
+                      {
+                          revision: activeAttemptRevisionRef.current,
+                          answers: answersSnapshot,
+                          durationSeconds: durationSecs,
+                          cheatCount: cheatSnapshot,
+                          flaggedQuestions: flaggedSnapshot,
+                          scratchpad: scratchpadSnapshot,
+                      },
+                      { queueOffline: true, commandId: `submit_${attemptId}` },
+                  );
+              } catch (err: any) {
+                  writingSubmittingRef.current = false;
+                  alert(err?.detail || err?.message || tx("Chưa nộp được bài lên máy chủ. Bài làm của bạn vẫn được giữ nguyên trên màn hình — hãy bấm Nộp lại.", "Unable to submit exam to server. Your answers are preserved on screen — please try submitting again."));
+                  return;
+              }
+
+              const queued = submitResp?.__queued === true;
+              const serverScore = typeof submitResp?.score === "number" ? submitResp.score : 0;
+              const serverTotal = typeof submitResp?.total === "number" ? submitResp.total : (writingExam ? 0 : examSnapshot.questions.length);
+              const serverBand = submitResp?.band ?? (writingExam ? "Pending" : getIeltsBand(serverScore, serverTotal, examSnapshot.type));
+              let questNotice: QuestStatusNotice | null = null;
+              let questPassed = false;
+              let submissionMessage = queued
+                  ? tx("Mạng gián đoạn: bài làm đã được lưu an toàn trên thiết bị và sẽ tự động nộp khi có kết nối trở lại.", "Offline: your submission is saved safely on this device and will sync automatically when reconnected.")
+                  : (writingExam ? "WRITING SUBMITTED. Both tasks are saved in one attempt." : `EXAM SUBMITTED! Score: ${serverScore}/${serverTotal}. Band: ${serverBand}.`);
+
+              if (!queued && typeof submitResp?.coins === "number") {
+                  setStudents(prev => prev.map(s => s.id === me.id ? { ...s, coins: submitResp.coins } : s));
+              }
+
+              if (questContext) {
+                  const completeCmdId = makeStudentCommandId("qcomp");
+                  try {
+                      const completeResp = await runStudentCommand<any>(
+                          "/api/student/quest/complete",
+                          "POST",
+                          { attemptId, requestId: completeCmdId },
+                          { queueOffline: true, commandId: completeCmdId },
+                      );
+                      if (completeResp?.__queued) {
+                          questNotice = { kind: "passed", pendingSync: true };
+                      } else {
+                          questPassed = completeResp?.passed === true;
+                          const pct = Number(completeResp?.percentage) || 0;
+                          const threshold = Math.max(0, Math.min(100, Number(node?.passingThresholdPercent) || 0));
+                          const unlockedIds: string[] = Array.isArray(completeResp?.unlockedRewardIds) ? completeResp.unlockedRewardIds : [];
+                          const rewardLabels = assignment && unlockedIds.length
+                              ? (assignment.rewards || []).filter(r => unlockedIds.includes(r.id)).map(formatQuestReward).filter(Boolean)
+                              : [];
+                          const rewardSummary = rewardLabels.length
+                              ? questTx(` Phần thưởng đã mở khóa: ${rewardLabels.join(", ")}.`, ` Unlocked reward(s): ${rewardLabels.join(", ")}.`)
+                              : "";
+                          submissionMessage = questPassed
+                              ? questTx(`CHẶNG HOÀN THÀNH: ${serverScore}/${serverTotal} (${pct}%) đạt ngưỡng ${threshold}%.${rewardSummary}`, `STEP COMPLETED: ${serverScore}/${serverTotal} (${pct}%) meets the ${threshold}% threshold.${rewardSummary}`)
+                              : questTx(`CHƯA ĐẠT: ${serverScore}/${serverTotal} (${pct}%). Cần ${threshold}% để mở chặng tiếp theo; hãy làm lại chặng này.`, `NOT PASSED: ${serverScore}/${serverTotal} (${pct}%). You need ${threshold}% to unlock the next step; try this step again.`);
+                          questNotice = { kind: questPassed ? "passed" : "failed", score: serverScore, total: serverTotal, percentage: pct, threshold, rewards: rewardLabels };
+                          if (completeResp?.questProgress) {
+                              setQuestProgress(prev => [
+                                  ...prev.filter(item => !(item.studentId === me.id && item.topicAssignmentId === questContext.topicAssignmentId)),
+                                  completeResp.questProgress,
+                              ]);
+                          }
+                          if (typeof completeResp?.coins === "number") {
+                              setStudents(prev => prev.map(s => s.id === me.id ? { ...s, coins: completeResp.coins } : s));
+                          }
+                      }
+                  } catch (err: any) {
+                      questNotice = { kind: "changed" };
+                      submissionMessage += ` (${err?.detail || err?.message || "Quest completion deferred"})`;
+                  }
+              } else if (realExamContext) {
+                  submissionMessage = "Test completed. Please wait for the invigilator's instruction.";
+              }
+
+              const localResult: QuizResult = {
+                  id: attemptId,
+                  quizId: examSnapshot.id,
+                  quizTitle: examSnapshot.title,
+                  studentId: me.id,
+                  studentName: me.name,
+                  date: new Date().toLocaleString("vi-VN"),
+                  score: serverScore,
+                  total: serverTotal,
+                  band: serverBand,
+                  cheatCount: cheatSnapshot,
+                  submittedAt: Number(submitResp?.submittedAt) || endTime,
+                  ...(writingExam ? { submissionId: attemptId, writingGrading: { status: "awaiting_grading" as const, taskScores: {}, correctedAnswers: {}, comments: [] } } : {}),
+                  startTime: new Date(effectiveStartTime).toLocaleString("vi-VN"),
+                  endTime: new Date(endTime).toLocaleString("vi-VN"),
+                  durationSeconds: durationSecs,
+                  answers: answersSnapshot,
+                  scratchpad: scratchpadSnapshot,
+                  flaggedQuestions: flaggedSnapshot,
+                  isRead: false,
+                  ...(questContext ? {
+                      topicAssignmentId: questContext.topicAssignmentId,
+                      topicNodeId: questContext.nodeId,
+                      questPassed,
+                      questQuestionIds: examSnapshot.questions.map(q => q.id),
+                  } : {}),
+                  ...(realExamContext ? {
+                      hiddenFromStudent: true,
+                      realExamPackageId: realExamContext.packageId,
+                      realExamPackageTitle: realExamContext.packageTitle,
+                      realExamAttemptId: realExamContext.packageAttemptId,
+                      realExamOrderIndex: realExamContext.orderIndex,
+                      testTakerId: realExamContext.testTakerId,
+                  } : {}),
+              };
+              if (!realExamContext) setQuizResults(prev => [localResult, ...prev.filter(r => r.id !== localResult.id)]);
+
+              void runStudentCommand("/api/student/arena/stop", "POST", { requestId: makeStudentCommandId("astop") }).catch(() => {});
+              setLiveSessions([]);
+              void runStudentCommand("/api/student/profile/session", "POST", { requestId: makeStudentCommandId("sess"), activeExamId: null }).catch(() => {});
+              activeAttemptIdRef.current = "";
+              activeAttemptRevisionRef.current = 0;
+              activeAttemptPasscodeRef.current = "";
+
+              localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+              if (writingExam && writingAttemptIdRef.current) {
+                  const wId = writingAttemptIdRef.current;
+                  try {
+                      localStorage.removeItem(writingLocalDraftKey(examSnapshot, wId));
+                      localStorage.removeItem(legacyWritingLocalDraftKey(examSnapshot, wId));
+                      localStorage.removeItem(`ielts_writing_active_${String(currentUser?.email || "").toLowerCase()}_${examSnapshot.id}`);
+                  } catch {}
+                  if (currentUser?.uid && currentUser.email && auth.currentUser?.uid === currentUser.uid && navigator.onLine) {
+                      void deleteDoc(doc(writingDraftsRef(currentUser.uid), writingDraftKey(currentUser.email, examSnapshot.id, wId))).catch(() => {});
+                  }
+                  writingAttemptIdRef.current = "";
+              }
+              writingSubmittingRef.current = false;
+              _setAudioTested(false);
+              if (!realExamContext && !queued && Number(serverBand) >= 7.0) { setShowCelebration(true); setTimeout(() => setShowCelebration(false), 8000); }
+
+              if (realExamContext) {
+                  const baseSession = realExamSession && realExamSession.packageAttemptId === realExamContext.packageAttemptId
+                    ? realExamSession
+                    : { packageId: realExamContext.packageId, packageAttemptId: realExamContext.packageAttemptId, testTakerId: realExamContext.testTakerId, completedQuizIds: [], startedAt: Date.now() };
+                  const completedQuizIds = Array.from(new Set([...baseSession.completedQuizIds, examSnapshot.id]));
+                  const isPackageDone = realExamContext.packageQuizIds.every(id => completedQuizIds.includes(id));
+                  setActiveExam(null); setGracePeriod(null); setHardLocked(false);
+                  setManualExplanationQuestion(null); setReviewQuiz(null); setReviewSectionIdx(-1); setReviewActiveQuestionId(null);
+                  if (isPackageDone) {
+                      setRealExamSession(null); persistRealExamSession(null); setPortalTab("home");
+                      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+                      alert("You have completed all tests in this exam session. Your answers have been submitted.");
+                  } else {
+                      const nextSession = { ...baseSession, completedQuizIds };
+                      setRealExamSession(nextSession); persistRealExamSession(nextSession); setPortalTab("exams");
+                      requestRealExamFullscreen();
+                      alert(submissionMessage);
+                  }
+                  void refreshStudentViewRef.current?.();
+                  return;
+              }
+
+              alert(submissionMessage);
+              setActiveExam(null); setGracePeriod(null); setHardLocked(false);
+              setReviewSectionIdx(-1); setReviewActiveQuestionId(null);
+              if (questContext) {
+                  setManualExplanationQuestion(null);
+                  setReviewQuiz(null);
+                  setPortalTab("quests");
+                  setSelectedQuestNode({ assignmentId: questContext.topicAssignmentId, nodeId: questContext.nodeId });
+                  setQuestStatusNotice(questNotice);
+              } else if (!queued) {
+                  try {
+                      const reviewReadyQuiz = await hydrateQuizForStudentReview(examSnapshot, attemptId);
+                      setReviewQuiz({ quiz: reviewReadyQuiz, result: localResult });
+                  } catch {
+                      setReviewQuiz(null);
+                  }
+              }
+              if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+              void refreshStudentViewRef.current?.();
+              if (!queued) void triggerErrorDnaAnalysis(me, true);
+          };
+          void submitStudentFlow();
+          return;
+      }
+
       const percentage = totalQ > 0 ? Number(((score / totalQ) * 100).toFixed(2)) : 0;
       const questPassed = Boolean(node && percentage >= Math.max(0, Math.min(100, Number(node.passingThresholdPercent) || 0)));
       const resultId = writingExam && writingAttemptIdRef.current
@@ -12087,7 +12654,6 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       let coinOperation: CoinOperation | null = null;
       let submissionMessage = writingExam ? "WRITING SUBMITTED. Both tasks are saved in one attempt." : `EXAM SUBMITTED! Score: ${score}/${totalQ}. Band: ${band}.`;
       let questNotice: QuestStatusNotice | null = null;
-      const questTx = (vi: string, en: string) => i18n.language === 'vi' ? vi : en;
 
       if (questContext) {
           if (!assignment || !node) {
@@ -12380,6 +12946,10 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     if (!confirmed) return;
     if (examTimerRef.current) window.clearInterval(examTimerRef.current);
     if (writingAutosaveTimerRef.current) window.clearTimeout(writingAutosaveTimerRef.current);
+    if (attemptAutosaveTimerRef.current !== null) {
+      window.clearTimeout(attemptAutosaveTimerRef.current);
+      attemptAutosaveTimerRef.current = null;
+    }
     pauseExamAudioPlayback();
     const questContext = exam.questContext;
     const writingExam = isWritingQuiz(exam);
@@ -12397,12 +12967,21 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       writingAttemptIdRef.current = "";
     }
     writingSubmittingRef.current = false;
+    activeAttemptIdRef.current = "";
+    activeAttemptRevisionRef.current = 0;
+    activeAttemptPasscodeRef.current = "";
     if (!state.isPreview) {
-      setLiveSessions(prev => {
-        const nx = prev.filter(x => x.id !== (currentUser?.email || "unknown"));
-        syncLiveArena(nx);
-        return nx;
-      });
+      if (isStudentUidMode()) {
+        setLiveSessions([]);
+        void runStudentCommand("/api/student/arena/stop", "POST", { requestId: makeStudentCommandId("astop") }).catch(() => {});
+        void runStudentCommand("/api/student/profile/session", "POST", { requestId: makeStudentCommandId("sess"), activeExamId: null }).catch(() => {});
+      } else {
+        setLiveSessions(prev => {
+          const nx = prev.filter(x => x.id !== (currentUser?.email || "unknown"));
+          syncLiveArena(nx);
+          return nx;
+        });
+      }
     }
     _setAudioTested(false);
     setActiveExam(null);
@@ -12457,6 +13036,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const syncData = async (newData: any) => {
+    // Student accounts must never write to the shared teacher workspace.
+    if (userRole === "STUDENT") return false;
     const writeEpoch = accountEpochRef.current.epoch;
     const writeUid = currentUser?.uid;
     if (!writeUid || auth.currentUser?.uid !== writeUid || !loaded) return false;
@@ -12487,6 +13068,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
         const synced = await performSyncData(newData, writeEpoch);
         if (synced) {
           writePendingWorkspaceMutations(readPendingWorkspaceMutations().filter(item => item.id !== entry.id));
+          scheduleTeacherProjectionRefresh();
         }
         return synced;
       } finally {

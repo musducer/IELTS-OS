@@ -40,4 +40,4 @@ Status: **NOT READY**. This checklist is a release gate, not evidence that a tes
 - [ ] Deploy the verified rules once all gates pass. Smoke-test A/B/teacher, active exam, submit and result immediately; monitor permission-denied, command error and save latency.
 - [ ] Keep the legacy source intact through the observation window. Do not reopen broad shared-workspace reads as an automatic rollback.
 
-Current blockers: student browser cutover incomplete; Quest/package and teacher refresh still in progress; no staging project; Rules Emulator not yet run; no browser acceptance or restore drill. Production SEC-01/02 remain open.
+Current blockers: no Firebase staging project yet; Java/Rules Emulator not yet run; no staging backup/restore drill or live synthetic browser acceptance yet. Local code cutover (student API/UI mutations, scoring parity, Quest/package rewards, teacher projection refresh route/trigger, offline command queue, unit/build checks) is complete on `security/uid-boundary`. Production SEC-01/02 remain open until staging acceptance and final rule switch.

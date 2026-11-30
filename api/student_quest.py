@@ -1,21 +1,22 @@
-"""Server-owned package eligibility and own Live Arena presence.
+"""Server-owned package eligibility, Quest lifecycle/rewards, and own Live Arena presence.
 
-Quest completion remains closed until attempt starts carry trusted Quest
-context and the server can reproduce node question selection and rewards.
+All mutations validate ownership against the verified Auth UID and commit inside
+one Firestore transaction with an idempotent receipt.
 """
 from copy import deepcopy
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 
 try:
     from api.student_commands import StudentCommandError as QuestCommandError
-    from api.student_commands import _entitled_exam, _identifier, _identity, _read, _root, _scheduled_ms
+    from api.student_commands import _entitled_exam, _identifier, _identity, _is_writing_exam, _read, _root, _scheduled_ms
 except ImportError:  # Vercel may import api modules from its function directory.
     from student_commands import StudentCommandError as QuestCommandError
-    from student_commands import _entitled_exam, _identifier, _identity, _read, _root, _scheduled_ms
+    from student_commands import _entitled_exam, _identifier, _identity, _is_writing_exam, _read, _root, _scheduled_ms
 
 
 def _fingerprint(action, values):
@@ -57,7 +58,6 @@ def start_package_attempt(database, verified_uid, payload, run_transaction):
         matches = [item for item in visible if isinstance(item, dict) and item.get('id') == package_id] if isinstance(visible, list) else []
         if len(matches) != 1 or matches[0].get('active') is not True:
             raise QuestCommandError(403, 'Package is unavailable')
-        # The current migration projection omits passcodes and audience IDs.
         # A separate server-only policy document is required to start safely.
         private = _read(database.document(f'ielts_private_packages/{package_id}'), transaction)
         if (not isinstance(private, dict) or private.get('id') != package_id or
@@ -109,7 +109,8 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
     uid = _identity(verified_uid)
     request_id = _identifier(payload, 'requestId')
     attempt_id = _identifier(payload, 'attemptId')
-    fingerprint = _fingerprint('arena_heartbeat', {'attemptId': attempt_id})
+    client_cheating = payload.get('isCheating') is True
+    fingerprint = _fingerprint('arena_heartbeat', {'attemptId': attempt_id, 'isCheating': client_cheating})
 
     def command(transaction):
         root_ref, root = _root(database, uid, transaction)
@@ -123,17 +124,22 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
             raise QuestCommandError(403, 'Active attempt is unavailable')
         exam = _entitled_exam(database, uid, attempt['examId'], transaction,
                               student_id=root['profile']['id'])
-        questions = [q for q in exam['questions'] if isinstance(q, dict) and q.get('type') != 'WRITING']
-        total = len(questions)
-        if total < 1 or total > 200:
-            raise QuestCommandError(409, 'Live exam state is invalid')
         answers = attempt.get('answers')
         if not isinstance(answers, dict):
             raise QuestCommandError(409, 'Attempt answers are invalid')
-        answered = sum(1 for q in questions if answers.get(str(q.get('id'))) not in (None, '', []))
+        if _is_writing_exam(exam):
+            tasks = exam.get('writingTasks') if isinstance(exam.get('writingTasks'), list) and exam.get('writingTasks') else [{'id': 'writing_task_1'}, {'id': 'writing_task_2'}]
+            total = max(1, len(tasks))
+            answered = sum(1 for t in tasks if isinstance(t, dict) and str(answers.get(str(t.get('id') or '')) or '').strip())
+        else:
+            questions = [q for q in exam['questions'] if isinstance(q, dict) and str(q.get('type') or '').upper() != 'WRITING']
+            total = len(questions)
+            if total < 1 or total > 200:
+                raise QuestCommandError(409, 'Live exam state is invalid')
+            answered = sum(1 for q in questions if answers.get(str(q.get('id'))) not in (None, '', []))
         student_id = root['profile']['id']
         sessions = _own_sessions(root, student_id)
-        prior_cheat = any(row.get('isCheating') is True for row in sessions)
+        prior_cheat = any(row.get('isCheating') is True for row in sessions) or client_cheating
         now = int(time.time() * 1000)
         session = {'id': student_id, 'studentId': student_id,
                    'studentName': str(root['profile'].get('name') or ''),
@@ -197,9 +203,23 @@ def _progress(root, assignment_id):
     if any(not isinstance(row, dict) or row.get('studentId') != student_id for row in rows):
         raise QuestCommandError(409, 'Quest progress ownership is invalid')
     matches = [row for row in rows if row.get('topicAssignmentId') == assignment_id]
-    if len(matches) > 1 or matches and matches[0].get('serverVersion') != 1:
+    if len(matches) > 1:
         raise QuestCommandError(409, 'Legacy Quest progress needs verification')
-    return rows, deepcopy(matches[0]) if matches else {'serverVersion': 1, 'studentId': student_id,
+    if matches:
+        existing = deepcopy(matches[0])
+        # Validate migrated legacy progress shape before upgrading to serverVersion=1.
+        if existing.get('serverVersion') not in (None, 1):
+            raise QuestCommandError(409, 'Legacy Quest progress needs verification')
+        if (not isinstance(existing.get('attempts', {}), dict) or
+                not isinstance(existing.get('completedNodeIds', []), list) or
+                not isinstance(existing.get('unlockedRewards', []), list)):
+            raise QuestCommandError(409, 'Quest progress is invalid')
+        existing.setdefault('attempts', {})
+        existing.setdefault('completedNodeIds', [])
+        existing.setdefault('unlockedRewards', [])
+        existing['serverVersion'] = 1
+        return rows, existing
+    return rows, {'serverVersion': 1, 'studentId': student_id,
         'topicAssignmentId': assignment_id, 'attempts': {}, 'completedNodeIds': [],
         'unlockedRewards': []}
 
@@ -211,6 +231,42 @@ def _check_open(assignment, node, now):
         raise QuestCommandError(403, 'Quest node has not opened')
     if any(now > _scheduled_ms(value) for value in ends):
         raise QuestCommandError(403, 'Quest node is closed')
+
+
+def _parse_quest_coin_reward(value):
+    cleaned = re.sub(r'[,\s]', '', str(value or ''))
+    match = re.search(r'-?\d+(?:\.\d+)?', cleaned)
+    if not match:
+        return 0
+    try:
+        parsed = int(float(match.group(0)))
+    except ValueError:
+        return 0
+    return max(0, parsed)
+
+
+def _evaluate_quest_rewards(assignment, progress):
+    nodes = assignment.get('nodes') or []
+    node_ids = {str(n.get('id')) for n in nodes if isinstance(n, dict) and n.get('id')}
+    completed_count = sum(1 for nid in (progress.get('completedNodeIds') or []) if str(nid) in node_ids)
+    total_score = int(progress.get('totalAccumulatedScore') or 0)
+    streak = int(progress.get('currentStreak') or 0)
+    matched = []
+    for reward in (assignment.get('rewards') or []):
+        if not isinstance(reward, dict) or not reward.get('id'):
+            continue
+        try:
+            target = max(0.0, float(reward.get('targetValue') or 0))
+        except (TypeError, ValueError):
+            continue
+        trigger = str(reward.get('type') or '')
+        if trigger == 'milestone' and completed_count >= target:
+            matched.append(reward)
+        elif trigger == 'total_score' and total_score >= target:
+            matched.append(reward)
+        elif trigger == 'streak' and streak >= target:
+            matched.append(reward)
+    return matched
 
 
 def start_quest_node(database, verified_uid, payload, run_transaction):
@@ -263,7 +319,7 @@ def start_quest_node(database, verified_uid, payload, run_transaction):
                      'TRUE_FALSE', 'DIAGRAM_LABEL'}
         ids = [str(question.get('id') or '') for question in selected if isinstance(question, dict)]
         if (len(ids) != count or len(set(ids)) != count or not all(ids) or
-                any(question.get('type') not in supported for question in selected)):
+                any(str(question.get('type') or '').upper() not in supported for question in selected)):
             raise QuestCommandError(409, 'Quest scoring is unavailable')
         receipt = {'attemptId': attempt_id, 'examId': exam_id, 'assignmentId': assignment_id,
                    'nodeId': node_id, 'questionIds': ids, 'revision': 0,
@@ -308,8 +364,6 @@ def complete_quest_node(database, verified_uid, payload, run_transaction):
         node_index, node = matches[0]
         if node.get('questionCount') != len(attempt['questQuestionIds']):
             raise QuestCommandError(409, 'Quest question policy changed')
-        if assignment.get('rewards') not in (None, []):
-            raise QuestCommandError(409, 'Quest rewards require server validation')
         rows, progress = _progress(root, assignment_id)
         attempts = deepcopy(progress.get('attempts'))
         if not isinstance(attempts, dict):
@@ -348,11 +402,78 @@ def complete_quest_node(database, verified_uid, payload, run_transaction):
                 break
             streak += 1
         progress['currentStreak'] = streak
+
+        # Server-authoritative Quest reward evaluation & grant (matching src/quest.ts)
+        already_unlocked = set(str(r) for r in (progress.get('unlockedRewards') or []))
+        newly_unlocked = [r for r in _evaluate_quest_rewards(assignment, progress) if str(r['id']) not in already_unlocked]
+        awarded_coins = 0
+        granted_permanents = []
+        granted_consumables = {}
+        profile = deepcopy(root['profile'])
+        catalog = root.get('giftCatalog') if isinstance(root.get('giftCatalog'), list) else []
+        enabled_permanents = {str(item.get('name') or '').strip() for item in catalog
+                              if isinstance(item, dict) and item.get('enabled') is True and item.get('kind') == 'permanent'}
+        enabled_consumables = {str(item.get('name') or '').strip() for item in catalog
+                               if isinstance(item, dict) and item.get('enabled') is True and item.get('kind') == 'consumable'}
+        profile_mutated = False
+        if newly_unlocked:
+            inventory = deepcopy(profile.get('inventory') or {})
+            if not isinstance(inventory, dict):
+                inventory = {}
+            consumables = deepcopy(inventory.get('consumables') or {})
+            permanents = list(inventory.get('permanents') or [])
+            revoked = set(inventory.get('revokedPermanents') or [])
+            for reward in newly_unlocked:
+                rtype = str(reward.get('rewardType') or '')
+                rval = str(reward.get('rewardValue') or '').strip()
+                if rtype == 'coins':
+                    coins_delta = _parse_quest_coin_reward(rval)
+                    if coins_delta > 0:
+                        awarded_coins += coins_delta
+                elif rtype == 'permanent_gift' and rval in enabled_permanents and rval not in revoked:
+                    if rval not in permanents:
+                        permanents.append(rval)
+                        granted_permanents.append(rval)
+                elif rtype == 'consumable_gift' and rval in enabled_consumables:
+                    qty = max(1, int(reward.get('rewardQuantity') or 1)) if str(reward.get('rewardQuantity') or '1').isdigit() else 1
+                    consumables[rval] = int(consumables.get(rval) or 0) + qty
+                    granted_consumables[rval] = granted_consumables.get(rval, 0) + qty
+            if awarded_coins > 0 or granted_permanents or granted_consumables:
+                cur_coins = profile.get('coins', 0)
+                if type(cur_coins) is not int or cur_coins < 0:
+                    cur_coins = 0
+                profile['coins'] = cur_coins + awarded_coins
+                inventory['consumables'] = consumables
+                inventory['permanents'] = permanents
+                profile['inventory'] = inventory
+                profile_mutated = True
+            progress['unlockedRewards'] = list(progress.get('unlockedRewards') or []) + [str(r['id']) for r in newly_unlocked]
+
         updated_rows = [item for item in rows if item.get('topicAssignmentId') != assignment_id] + [progress]
+        # Annotate the submitted result with questPassed so Review gating stays server-authoritative.
+        updated_results = deepcopy(root.get('results') or [])
+        results_mutated = False
+        for item in updated_results:
+            if isinstance(item, dict) and str(item.get('id') or '') == attempt_id:
+                item['questPassed'] = passed
+                results_mutated = True
+
         response = {'attemptId': attempt_id, 'assignmentId': assignment_id, 'nodeId': node_id,
                     'score': score, 'total': total, 'percentage': percentage, 'passed': passed,
-                    'currentNodeIndex': progress['currentNodeIndex']}
-        transaction.update(root_ref, {'questProgress': updated_rows})
+                    'currentNodeIndex': progress['currentNodeIndex'],
+                    'unlockedRewardIds': [str(r['id']) for r in newly_unlocked],
+                    'awardedCoins': awarded_coins,
+                    'grantedPermanents': granted_permanents,
+                    'grantedConsumables': granted_consumables,
+                    'questProgress': deepcopy(progress)}
+        if profile_mutated:
+            response['coins'] = profile['coins']
+        root_update = {'questProgress': updated_rows}
+        if profile_mutated:
+            root_update['profile'] = profile
+        if results_mutated:
+            root_update['results'] = updated_results
+        transaction.update(root_ref, root_update)
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': deepcopy(response), 'createdAt': now})
         return response

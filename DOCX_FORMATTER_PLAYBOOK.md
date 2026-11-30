@@ -2,9 +2,13 @@
 
 ## Student data API checkpoint — 2026-11-30
 
-Nhánh `security/uid-boundary` bổ sung `/api/student/bootstrap`, `/api/student/exams/{id}/content`, attempt start/draft/submit/review và reward commands. API dùng UID từ Firebase ID token, lấy bản đề giáo viên hiện tại làm nguồn quyền/đáp án, và bỏ answer keys khỏi dữ liệu đề cấp cho học viên. Đề có passcode hoặc lịch mở chỉ hiện metadata ở bootstrap; endpoint content kiểm passcode/lịch. Đây là API chuẩn bị, chưa chuyển toàn bộ browser sang các lệnh mới, chưa bật rules mới và chưa có staging acceptance; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
-
-Checkpoint tiếp theo: Quest start chọn subset câu hỏi từ assignment giáo viên hiện tại, submit tính điểm trên subset đã khóa, complete lấy kết quả từ receipt máy chủ. Quest có reward rules hoặc tiến độ legacy chưa xác minh vẫn trả 409. `api/student_projection_refresh.py` chuẩn bị làm mới dữ liệu giáo viên theo UID nhưng chưa nối route/trigger, chưa chạy Emulator/staging. Student browser mới chuyển phần tải dữ liệu; các thao tác ghi chưa chuyển hết nên không deploy được.
+Nhánh `security/uid-boundary` đã nối đầy đủ các route UID-scoped trong `api/index.py` (kèm `PUT` trong CORS `allow_methods` và middleware `teacher_only` cho `/api/teacher/*`):
+- **Đọc & đề thi**: `GET /api/student/bootstrap`, `POST /api/student/exams/{id}/content`, `POST /api/student/attempts/start`, `PUT /api/student/attempts/{id}/draft`, `POST /api/student/attempts/{id}/submit`, `GET /api/student/attempts/{id}/review`.
+- **Quest, Package & Live Arena**: `POST /api/student/quest/start`, `POST /api/student/quest/complete` (bao gồm chấm & cấp thưởng Quest phía server), `POST /api/student/packages/start`, `POST /api/student/arena/heartbeat`, `POST /api/student/arena/stop`.
+- **Rewards & Profile hẹp**: `POST /api/student/rewards/daily` (kèm streak 7 ngày), `/review`, `/purchase`, `/gacha`, `/equip` (toggle), `/use` (sinh mã `OS-XXXXXX` ghi sổ cái), `/vocabulary`, `/vocab-game` (cap 3/ngày), `/notifications/ack`, `/notifications/ack-all`, `POST /api/student/profile/ack-debt`, `/session`, `/error-dna`.
+- **Teacher Refresh**: `POST /api/teacher/projections/refresh` xác minh teacher claim & Auth mapping, làm mới trường giáo viên sở hữu mà không ghi đè balances/results/receipts/drafts/cards.
+- **Scoring & Review**: `_score` trong `api/student_commands.py` đã khớp `getQuizScoreSummary` / `isSingleQuestionCorrect` (bao gồm điểm từng phần `CHOICE_MULTIPLE`, `MATCHING`, `DRAG_DROP*`, `DRAG_DROP_HEADING`, `DIAGRAM_LABEL`, `WRITING`). `review_attempt` trả `publicExam`, `correctAnswers`, `explanations`, `transcript`, `sections` sau khi nộp bài thành công (chặn 403 nếu `answerReleasePolicy` là `LOCKED`/`DISABLED`, `hiddenFromStudent=True` hoặc Quest chưa đạt ngưỡng).
+- Chưa bật `firestore.secure.rules` và chưa có staging/Emulator acceptance; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
 
 ## Runtime hardening — 2026-11-28
 

@@ -509,7 +509,7 @@
       setDailyExpSavedFeedback(true);
     };
 
-    const handleReviewQuiz = (r: QuizResult) => {
+    const handleReviewQuiz = async (r: QuizResult) => {
         if (r.topicAssignmentId && r.questPassed !== true) {
             alert(questTx('Bạn cần đạt ngưỡng của chặng này trước khi mở phần Review.', 'You need to meet this step\'s threshold before opening Review.'));
             return;
@@ -520,10 +520,51 @@
             return;
         }
         const questionIds = Array.isArray(r.questQuestionIds) ? new Set(r.questQuestionIds) : null;
-        const quizForReview = questionIds
+        let baseQuizForReview: Quiz = questionIds && Array.isArray(catalogQuiz.questions) && catalogQuiz.questions.length
           ? normalizeExamSections({ ...catalogQuiz, questions: catalogQuiz.questions.filter(question => questionIds.has(question.id)) })
           : catalogQuiz;
-        setReviewQuiz({quiz: quizForReview as Quiz, result: r});
+        if (isStudentUidMode()) {
+            try {
+                baseQuizForReview = await hydrateQuizForStudentReview(baseQuizForReview, r.id);
+                if (questionIds && Array.isArray(baseQuizForReview.questions)) {
+                    baseQuizForReview = normalizeExamSections({
+                        ...baseQuizForReview,
+                        questions: baseQuizForReview.questions.filter(question => questionIds.has(question.id)),
+                    });
+                }
+            } catch (err: any) {
+                alert(err?.detail || err?.message || questTx('Chưa thể mở phần Review cho bài thi này.', 'Review is currently unavailable for this exam.'));
+                return;
+            }
+            setReviewQuiz({quiz: baseQuizForReview, result: r});
+            setReviewSectionIdx(-1);
+            setReviewActiveQuestionId(null);
+            const reviewed = Array.isArray(me.inventory?.reviewedQuizzes) ? me.inventory!.reviewedQuizzes : [];
+            if (!reviewed.includes(r.id)) {
+                try {
+                    const rewardResp = await runStudentCommand<any>("/api/student/rewards/review", "POST", {
+                        requestId: `rev_${r.id}`,
+                        resultId: r.id,
+                    });
+                    const awarded = Number(rewardResp?.awardedCoins) || 0;
+                    const nextReviewed = Array.isArray(rewardResp?.reviewedQuizzes) ? rewardResp.reviewedQuizzes : [...reviewed, r.id];
+                    setStudents(prev => prev.map(s => s.id === me.id ? {
+                        ...s,
+                        coins: typeof rewardResp?.coins === "number" ? rewardResp.coins : (s.coins || 0) + awarded,
+                        inventory: { ...(s.inventory || { consumables: {}, permanents: [] }), reviewedQuizzes: nextReviewed },
+                    } : s));
+                    if (awarded > 0) {
+                        alert(tx(`CHIẾN THẦN REVIEW: +${awarded} Xu vì đã xem lại lỗi sai trong bài thi!`, `REVIEW MASTER: +${awarded} Coins for reviewing exam errors!`));
+                    }
+                } catch (err: any) {
+                    if (!(err instanceof StudentApiError && err.status === 409)) {
+                        console.warn("Review reward claim skipped:", err);
+                    }
+                }
+            }
+            return;
+        }
+        setReviewQuiz({quiz: baseQuizForReview, result: r});
         setReviewSectionIdx(-1);
         setReviewActiveQuestionId(null);
         const reviewed = Array.isArray(me.inventory?.reviewedQuizzes) ? me.inventory!.reviewedQuizzes : [];
@@ -542,11 +583,30 @@
         }
     };
 
-    const handleBuyConsumable = (gift: GiftDefinition) => {
+    const handleBuyConsumable = async (gift: GiftDefinition) => {
         const itemName = gift.name;
         const price = Math.max(0, Number(gift.price) || 0);
         if ((me.coins || 0) < price) { alert(tx("Bạn không đủ OS Coins!", "Not enough OS Coins!")); return; }
         if (confirm(tx(`Dùng ${price} xu để đổi "${formatCosmeticDisplayName(itemName)}"?`, `Use ${price} coins to redeem "${formatCosmeticDisplayName(itemName)}"?`))) {
+            if (isStudentUidMode()) {
+                try {
+                    const resp = await runStudentCommand<any>("/api/student/rewards/purchase", "POST", {
+                        requestId: makeStudentCommandId("buy"),
+                        itemId: gift.id,
+                        itemName: gift.name,
+                    });
+                    setStudents(prev => prev.map(s => s.id === me.id ? {
+                        ...s,
+                        coins: typeof resp?.coins === "number" ? resp.coins : s.coins,
+                        inventory: resp?.inventory || s.inventory,
+                    } : s));
+                    alert(tx("Đổi thành công! Quà đã được chuyển vào Túi đồ.", "Redemption successful! Reward moved to Inventory."));
+                    setShowCelebration(true); setTimeout(() => setShowCelebration(false), 5000);
+                } catch (err: any) {
+                    alert(err?.detail || err?.message || tx("Không thể đổi quà lúc này. Vui lòng thử lại.", "Unable to redeem reward right now. Please try again."));
+                }
+                return;
+            }
             const currentCons = { ...(me.inventory?.consumables || {}) };
             const currentPerms = Array.isArray(me.inventory?.permanents) ? [...me.inventory!.permanents] : [];
             const newInv = { 
@@ -565,11 +625,39 @@
         }
     };
 
-    const handleRollGacha = () => {
+    const handleRollGacha = async () => {
         const gachaCost = configuredRewardCoins("GACHA_SPIN_COST", 500);
         const duplicateRefund = configuredRewardCoins("GACHA_DUPLICATE_REFUND", 200);
         if ((me.coins || 0) < gachaCost) { alert(tx(`Cần ${gachaCost} Xu để quay Gacha!`, `Need ${gachaCost} Coins to roll Gacha!`)); return; }
         if (confirm(tx(`Dùng ${gachaCost} Xu để mở Hộp Quà Ngẫu Nhiên?`, `Spend ${gachaCost} Coins to open Mystery Box?`))) {
+            if (isStudentUidMode()) {
+                try {
+                    const resp = await runStudentCommand<any>("/api/student/rewards/gacha", "POST", {
+                        requestId: makeStudentCommandId("gacha"),
+                    });
+                    const outcomeType = String(resp?.outcomeType || "NONE");
+                    const wonName = String(resp?.itemName || tx("Chúc bạn may mắn lần sau", "Better luck next time"));
+                    const refundAmt = Number(resp?.duplicateRefund) || 0;
+                    let msg = tx(`BẠN QUAY TRÚNG: ${formatCosmeticDisplayName(wonName)}`, `YOU WON: ${formatCosmeticDisplayName(wonName)}`);
+                    if (outcomeType === "PERMANENT") {
+                        msg += resp?.isDuplicate
+                            ? tx(`\n\nBạn đã sở hữu vật phẩm này. Hệ thống tự động chuyển hóa thành +${refundAmt} Xu đền bù!`, `\n\nYou already own this item. Auto-converted to +${refundAmt} Coins compensation!`)
+                            : tx(`\n\nĐã thêm vào Túi đồ (Tab Vĩnh viễn)!`, `\n\nAdded to Inventory (Permanent Items)!`);
+                    } else if (outcomeType === "CONSUMABLE") {
+                        msg += tx(`\n\nĐã thêm vào Túi đồ!`, `\n\nAdded to Inventory!`);
+                    }
+                    setStudents(prev => prev.map(s => s.id === me.id ? {
+                        ...s,
+                        coins: typeof resp?.coins === "number" ? resp.coins : s.coins,
+                        inventory: resp?.inventory || s.inventory,
+                    } : s));
+                    alert(msg);
+                    if (outcomeType !== "NONE") { setShowCelebration(true); setTimeout(() => setShowCelebration(false), 5000); }
+                } catch (err: any) {
+                    alert(err?.detail || err?.message || tx("Không thể quay Gacha lúc này. Vui lòng thử lại.", "Unable to spin Gacha right now. Please try again."));
+                }
+                return;
+            }
             const pool: Array<{ type: "PERMANENT" | "CONSUMABLE" | "NONE"; name: string; gift?: GiftDefinition }> = [
                 ...permanentGiftCatalog.filter(item => item.enabled).map(item => ({ type: "PERMANENT" as const, name: item.name, gift: item })),
                 ...consumableGiftCatalog.filter(item => item.enabled).map(item => ({ type: "CONSUMABLE" as const, name: item.name, gift: item })),
@@ -612,8 +700,25 @@
         }
     };
 
-    const handleUseItem = (itemName: string) => {
+    const handleUseItem = async (itemName: string) => {
         if (!confirm(tx(`XÁC NHẬN SỬ DỤNG [${formatCosmeticDisplayName(itemName)}]?\n\nLƯU Ý: Chỉ bấm Đồng ý khi bạn đang gặp mặt hoặc nhắn tin trực tiếp với Giáo viên để xuất trình mã nhận thưởng. Vật phẩm sẽ bị trừ ngay lập tức!\n\nTiếp tục?`, `CONFIRM USING [${formatCosmeticDisplayName(itemName)}]?\n\nNOTE: Only confirm when meeting or messaging your Teacher directly to redeem this reward code. The item will be deducted immediately!\n\nContinue?`))) return;
+        if (isStudentUidMode()) {
+            try {
+                const matchedGift = giftCatalog.find(g => g.name === itemName && g.kind === "consumable");
+                const resp = await runStudentCommand<any>("/api/student/rewards/use", "POST", {
+                    requestId: makeStudentCommandId("use"),
+                    ...(matchedGift ? { itemId: matchedGift.id } : { itemName }),
+                });
+                setStudents(prev => prev.map(s => s.id === me.id ? {
+                    ...s,
+                    inventory: resp?.inventory || s.inventory,
+                } : s));
+                setUseCodeObj({ name: itemName, code: String(resp?.code || "") });
+            } catch (err: any) {
+                alert(err?.detail || err?.message || tx("Không thể sử dụng vật phẩm lúc này.", "Unable to use this item right now."));
+            }
+            return;
+        }
         const currentCons = { ...(me.inventory?.consumables || {}) };
         if (currentCons[itemName] > 1) currentCons[itemName] -= 1;
         else delete currentCons[itemName];
@@ -629,7 +734,23 @@
         setUseCodeObj({ name: itemName, code });
     };
 
-    const handleEquipItem = (itemName: string) => {
+    const handleEquipItem = async (itemName: string) => {
+        if (isStudentUidMode()) {
+            try {
+                const matchedGift = giftCatalog.find(g => g.name === itemName && g.kind === "permanent");
+                const resp = await runStudentCommand<any>("/api/student/rewards/equip", "POST", {
+                    requestId: makeStudentCommandId("eq"),
+                    ...(matchedGift ? { itemId: matchedGift.id } : { itemName }),
+                });
+                setStudents(prev => prev.map(s => s.id === me.id ? {
+                    ...s,
+                    inventory: resp?.inventory || s.inventory,
+                } : s));
+            } catch (err: any) {
+                alert(err?.detail || err?.message || tx("Không thể trang bị vật phẩm lúc này.", "Unable to equip this item right now."));
+            }
+            return;
+        }
         // TOGGLE: bấm lại vật phẩm đang trang bị -> gỡ ra (undefined).
         const newInv = { ...(me.inventory || {}), consumables: me.inventory?.consumables || {}, permanents: me.inventory?.permanents || [] };
         if (itemName.startsWith("Danh hiệu:")) {
@@ -1370,6 +1491,21 @@
                                   const gd = new Date(getTrueTime()).toISOString().slice(0, 10);
                                   const rec = ((me as any).vocabGameDaily && (me as any).vocabGameDaily.date === gd) ? (me as any).vocabGameDaily : { date: gd, count: 0 };
                                   if ((rec.count || 0) >= 3 || n <= 0) return; // hết lượt thưởng/ngày
+                                  if (isStudentUidMode()) {
+                                      const bounded = Math.max(1, Math.min(30, Math.floor(n)));
+                                      void runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", {
+                                          requestId: makeStudentCommandId("vgame"),
+                                          correctCount: bounded,
+                                      }, { queueOffline: true }).then((resp) => {
+                                          if (resp?.__queued) return;
+                                          setStudents(prev => prev.map((s: any) => s.id === me.id ? ({
+                                              ...s,
+                                              coins: typeof resp?.coins === "number" ? resp.coins : (s.coins || 0) + bounded,
+                                              vocabGameDaily: { date: resp?.day || gd, count: Number(resp?.count) || (rec.count || 0) + 1 },
+                                          }) : s));
+                                      }).catch(err => console.warn("Vocab game award skipped:", err));
+                                      return;
+                                  }
                                   const newRec = { date: gd, count: (rec.count || 0) + 1 };
                                   const nx = students.map((s: any) => s.id === me.id ? ({ ...s, coins: (s.coins || 0) + n, vocabGameDaily: newRec }) : s);
                                   const coinOperation = makeCoinOperation(me.id, n, "VOCAB_GAME_REWARD");
@@ -2864,8 +3000,9 @@
                                 <button onClick={() => {
                                     const currentLocalSession = localStorage.getItem("ielts_os_device_session") || "";
                                     const nx = students.map(s => s.id === me.id ? { ...s, activeExamId: q.id, currentSessionId: currentLocalSession } : s);
-                                    setStudents(nx); syncData({ students: nx });
-                                    startExam(q, false);
+                                    setStudents(nx);
+                                    if (!isStudentUidMode()) syncData({ students: nx });
+                                    void startExam(q, false);
                                 }} style={{ background: C.accent, color: "#fff", padding: "8px 20px", boxShadow: `0 4px 10px ${C.accent}40`, border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer' }}>{t('enter_exam')}</button>
                             </div>
                         ) : isLockedByOtherDevice ? (
@@ -2873,8 +3010,17 @@
                                 if(confirm(tx("BÀI THI NÀY ĐANG ĐƯỢC MỞ Ở MỘT THIẾT BỊ KHÁC!\n\nNếu bạn tiếp tục, phiên làm bài ở thiết bị kia sẽ bị hủy bỏ và đá văng. Bạn có chắc chắn muốn ép buộc vào thi?", "THIS EXAM IS OPEN ON ANOTHER DEVICE!\n\nIf you continue, the session on that device will be terminated immediately. Are you sure you want to force entry?"))) {
                                     const currentLocalSession = localStorage.getItem("ielts_os_device_session") || "";
                                     const nx = students.map(s => s.id === me.id ? { ...s, activeExamId: q.id, currentSessionId: currentLocalSession } : s);
-                                    setStudents(nx); syncData({ students: nx });
-                                    startExam(q, false);
+                                    setStudents(nx);
+                                    if (isStudentUidMode()) {
+                                        void runStudentCommand("/api/student/profile/session", "POST", {
+                                            requestId: makeStudentCommandId("sess"),
+                                            currentSessionId: currentLocalSession,
+                                            activeExamId: q.id,
+                                        }).catch(() => {});
+                                    } else {
+                                        syncData({ students: nx });
+                                    }
+                                    void startExam(q, false);
                                 }
                             }} style={{ background: C.warn, color: "#fff", padding: "8px 15px", border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11, flexShrink: 0 }}>{t('force_take')}</button>
                         ) : (

@@ -20,5 +20,20 @@ new Function('module','exports',ts.transpileModule(fs.readFileSync(require('path
   assert.equal(commandCalls,1);
   current='a';
   await assert.rejects(()=>out.exports.studentRequest('a',identity,()=>current,'/api/student/rewards/daily','POST',{requestId:'daily-2'},async()=>{current='b';return {ok:true,json:async()=>({coins:20})}}),/account changed/i);
-  console.log('PASS student bootstrap token, UID and stale-account guards');
+  // Offline command journal: UID isolation, FIFO replay, terminal 409 drop, network error retention
+  const mem={};
+  const storage={getItem:k=>mem[k]??null,setItem:(k,v)=>{mem[k]=String(v)},removeItem:k=>{delete mem[k]}};
+  out.exports.enqueueStudentCommand('a',{id:'c1',path:'/api/student/attempts/att1/submit',method:'POST',payload:{revision:0,answers:{q1:'B'}}},storage);
+  out.exports.enqueueStudentCommand('a',{id:'c2',path:'/api/student/quest/complete',method:'POST',payload:{attemptId:'att1',requestId:'qc1'}},storage);
+  out.exports.enqueueStudentCommand('b',{id:'b1',path:'/api/student/rewards/daily',method:'POST',payload:{requestId:'d1'}},storage);
+  assert.equal(out.exports.readStudentCommandQueue('a',storage).length,2);
+  assert.equal(out.exports.readStudentCommandQueue('b',storage).length,1);
+  const replayed=[];
+  const res1=await out.exports.flushStudentCommandQueue('a',identity,()=> 'a',async(url)=>{replayed.push(url);if(url.includes('quest'))return {ok:false,status:503,json:async()=>({detail:'busy'})};return {ok:true,json:async()=>({ok:true})}},'',storage);
+  assert.deepEqual(res1,{flushed:1,remaining:1});
+  assert.deepEqual(replayed,['/api/student/attempts/att1/submit','/api/student/quest/complete']);
+  assert.equal(out.exports.readStudentCommandQueue('b',storage).length,1);
+  const res2=await out.exports.flushStudentCommandQueue('a',identity,()=> 'a',async()=>({ok:false,status:409,json:async()=>({detail:'already recorded'})}),'',storage);
+  assert.deepEqual(res2,{flushed:0,remaining:0});
+  console.log('PASS student bootstrap token, UID, offline queue and stale-account guards');
 })().catch(e=>{console.error(e);process.exitCode=1});

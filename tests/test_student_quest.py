@@ -107,5 +107,38 @@ class QuestBoundaryTests(unittest.TestCase):
             'requestId': 'quest_complete_123'}, run_tx), completed)
         self.assertEqual(self.db.rows['ielts_students/a']['questProgress'][0]['completedNodeIds'], ['node1'])
 
+    def test_quest_rewards_and_review_gating_are_server_authoritative(self):
+        self.db.rows['ielts_students/a']['profile'].update({
+            'coins': 50,
+            'inventory': {'consumables': {}, 'permanents': [], 'revokedPermanents': ['Danh hiệu: Bị Thu Hồi']},
+        })
+        self.db.rows['ielts_students/a']['giftCatalog'] = [
+            {'id': 't1', 'name': 'Danh hiệu: Cao Thủ Reading', 'kind': 'permanent', 'enabled': True},
+            {'id': 't2', 'name': 'Danh hiệu: Bị Thu Hồi', 'kind': 'permanent', 'enabled': True},
+            {'id': 'm1', 'name': '1 Hộp Milo', 'kind': 'consumable', 'enabled': True},
+        ]
+        self.db.rows['ielts_workspace/trung_linh_data']['topicAssignments'][0]['rewards'] = [
+            {'id': 'r1', 'type': 'milestone', 'targetValue': 1, 'rewardType': 'coins', 'rewardValue': '100'},
+            {'id': 'r2', 'type': 'milestone', 'targetValue': 1, 'rewardType': 'permanent_gift', 'rewardValue': 'Danh hiệu: Cao Thủ Reading'},
+            {'id': 'r3', 'type': 'milestone', 'targetValue': 1, 'rewardType': 'permanent_gift', 'rewardValue': 'Danh hiệu: Bị Thu Hồi'},
+            {'id': 'r4', 'type': 'streak', 'targetValue': 1, 'rewardType': 'consumable_gift', 'rewardValue': '1 Hộp Milo', 'rewardQuantity': 2},
+        ]
+        quest.start_quest_node(self.db, 'a', {'assignmentId': 'assignment1', 'nodeId': 'node1', 'attemptId': 'q_att_reward'}, run_tx)
+        commands.submit_attempt(self.db, 'a', {'attemptId': 'q_att_reward', 'revision': 0, 'answers': {'q1': 'B'}}, run_tx)
+        # Before quest completion marks questPassed=True, review is blocked
+        with self.assertRaises(commands.StudentCommandError) as denied:
+            commands.review_attempt(self.db, 'a', {'attemptId': 'q_att_reward'})
+        self.assertEqual(denied.exception.status_code, 403)
+        completed = quest.complete_quest_node(self.db, 'a', {'attemptId': 'q_att_reward', 'requestId': 'q_comp_reward'}, run_tx)
+        self.assertTrue(completed['passed'])
+        self.assertEqual(completed['awardedCoins'], 100)
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 150)
+        self.assertIn('Danh hiệu: Cao Thủ Reading', self.db.rows['ielts_students/a']['profile']['inventory']['permanents'])
+        self.assertNotIn('Danh hiệu: Bị Thu Hồi', self.db.rows['ielts_students/a']['profile']['inventory']['permanents'])
+        self.assertEqual(self.db.rows['ielts_students/a']['profile']['inventory']['consumables']['1 Hộp Milo'], 2)
+        # After passing Quest node, Review unlocks for the quest subset
+        review = commands.review_attempt(self.db, 'a', {'attemptId': 'q_att_reward'})
+        self.assertEqual(review['correctAnswers'], {'q1': 'B'})
+
 
 if __name__ == '__main__': unittest.main()

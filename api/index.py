@@ -49,11 +49,13 @@ except ImportError:  # Vercel loads api/index.py with api/ on sys.path.
 
 try:
     from api.student_read_model import StudentViewNotReady, student_bootstrap
-    from api import student_commands, student_rewards
+    from api import student_commands, student_rewards, student_quest, student_projection_refresh
 except ImportError:  # Vercel can import a Python function with api/ on sys.path.
     from student_read_model import StudentViewNotReady, student_bootstrap
     import student_commands
     import student_rewards
+    import student_quest
+    import student_projection_refresh
 
 try:
     import firebase_admin
@@ -442,7 +444,7 @@ async def authenticate_before_parsing(request: Request, call_next):
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
         try:
             path = request.url.path
-            teacher_only = (path.startswith(("/api/upload_docx", "/api/exam-generation/", "/api/exam-audio/uploads", "/api/exams/bulk/"))
+            teacher_only = (path.startswith(("/api/upload_docx", "/api/exam-generation/", "/api/exam-audio/uploads", "/api/exams/bulk/", "/api/teacher/"))
                             or path in {"/api/scan_exam_page", "/api/ai_transcribe"})
             identity = await asyncio.to_thread(_verify_api_request_guard, request, teacher_only=teacher_only, rate_bucket="request", max_per_minute=120)
             await asyncio.to_thread(_reserve_request_budget, request, identity["uid"])
@@ -457,7 +459,7 @@ app.add_middleware(
     allow_origins=list(ALLOWED_ORIGINS),
     allow_origin_regex=r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Range", "Accept"],
 )
 
@@ -8916,3 +8918,95 @@ async def student_reward_use(request: Request, payload: Dict[str, Any] = Body(..
 @app.post("/api/student/rewards/vocabulary")
 async def student_reward_vocabulary(request: Request, payload: Dict[str, Any] = Body(...)):
     return await _run_student_command(request, payload, student_rewards.award_vocabulary)
+
+
+@app.post("/api/student/rewards/review")
+async def student_reward_review(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.claim_review_reward)
+
+
+@app.post("/api/student/rewards/gacha")
+async def student_reward_gacha(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.spin_gacha)
+
+
+@app.post("/api/student/rewards/vocab-game")
+async def student_reward_vocab_game(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.award_vocab_game)
+
+
+@app.post("/api/student/rewards/notifications/ack-all")
+async def student_notification_ack_all(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.acknowledge_notifications_all)
+
+
+@app.post("/api/student/profile/ack-debt")
+async def student_profile_ack_debt(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.acknowledge_debt)
+
+
+@app.post("/api/student/profile/session")
+async def student_profile_session(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.update_session_presence)
+
+
+@app.post("/api/student/profile/error-dna")
+async def student_profile_error_dna(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_rewards.save_error_dna)
+
+
+@app.post("/api/student/quest/start")
+async def student_quest_start(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_quest.start_quest_node)
+
+
+@app.post("/api/student/quest/complete")
+async def student_quest_complete(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_quest.complete_quest_node)
+
+
+@app.post("/api/student/packages/start")
+async def student_package_start(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_quest.start_package_attempt)
+
+
+@app.post("/api/student/arena/heartbeat")
+async def student_arena_heartbeat(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_quest.arena_heartbeat)
+
+
+@app.post("/api/student/arena/stop")
+async def student_arena_stop(request: Request, payload: Dict[str, Any] = Body(...)):
+    return await _run_student_command(request, payload, student_quest.arena_stop)
+
+
+class _BoundFirebaseAuthClient:
+    def __init__(self, app_instance):
+        self._app = app_instance
+
+    def get_user(self, uid):
+        return firebase_auth.get_user(uid, app=self._app)
+
+    def get_user_by_email(self, email):
+        return firebase_auth.get_user_by_email(email, app=self._app)
+
+
+def _firebase_admin_auth_client():
+    if not firebase_auth:
+        raise RuntimeError("Firebase Auth support is unavailable.")
+    return _BoundFirebaseAuthClient(_firebase_admin_app())
+
+
+@app.post("/api/teacher/projections/refresh")
+async def teacher_refresh_projections(request: Request):
+    """Refresh per-UID student projections from the authoritative teacher workspace."""
+    identity = _verify_api_request_guard(request, teacher_only=True, rate_bucket="teacher_projection_refresh", max_per_minute=20)
+    try:
+        return await asyncio.to_thread(
+            student_projection_refresh.refresh_student_projections,
+            _firebase_admin_firestore_client(),
+            _firebase_admin_auth_client(),
+            identity["uid"],
+        )
+    except student_projection_refresh.ProjectionRefreshError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

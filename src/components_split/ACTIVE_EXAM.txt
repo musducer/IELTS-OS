@@ -1223,7 +1223,12 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                       setShowBellModal(false);
                                       if (currentUser) {
                                           const nx = students.map(s => (s.email || "").toLowerCase() === (currentUser.email || "").toLowerCase() ? { ...s, pendingNotifications: [] } : s);
-                                          setStudents(nx); syncData({ students: nx });
+                                          setStudents(nx);
+                                          if (isStudentUidMode()) {
+                                              void runStudentCommand("/api/student/rewards/notifications/ack-all", "POST", { requestId: makeStudentCommandId("nack") }, { queueOffline: true }).catch(() => {});
+                                          } else {
+                                              syncData({ students: nx });
+                                          }
                                       }
                                   }} style={{ background: 'none', border: 'none', fontSize: 24, cursor: 'pointer', fontWeight: 'bold', padding: 0, lineHeight: 1 }}>×</button>
                               </div>
@@ -1249,7 +1254,12 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                       setShowBellModal(false);
                                       if (currentUser) {
                                           const nx = students.map(s => (s.email || "").toLowerCase() === (currentUser.email || "").toLowerCase() ? { ...s, pendingNotifications: [] } : s);
-                                          setStudents(nx); syncData({ students: nx });
+                                          setStudents(nx);
+                                          if (isStudentUidMode()) {
+                                              void runStudentCommand("/api/student/rewards/notifications/ack-all", "POST", { requestId: makeStudentCommandId("nack") }, { queueOffline: true }).catch(() => {});
+                                          } else {
+                                              syncData({ students: nx });
+                                          }
                                       }
                                   }} style={{ background: '#24292f', color: '#fff', border: 'none', padding: '8px 24px', borderRadius: 4, fontWeight: 'bold', cursor: 'pointer' }}>{tx('Đóng & Đánh dấu đã đọc', 'Close & Mark as read')}</button>
                               </div>
