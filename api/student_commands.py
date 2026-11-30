@@ -247,6 +247,42 @@ def _resolve_option(question, value):
     return re.sub(r'^[A-Ka-k](?:[.)]\s*|\s+)', '', raw).strip()
 
 
+def _heading_parts(value):
+    raw = html.unescape(re.sub(r'<[^>]*>', ' ', str(value if value is not None else ''))).strip()
+    match = re.fullmatch(r'\s*([ivxlcdm]+)[.)]?(?:\s+(.+))?', raw, re.I)
+    return (match.group(1).casefold() if match else None,
+            (match.group(2) or '').strip() if match else raw)
+
+
+def _heading_text(question, value):
+    heading_id, raw_text = _heading_parts(value)
+    options = []
+    for key in ('options', 'headingOptions', 'headings'):
+        if isinstance(question.get(key), list):
+            options.extend(question[key])
+    heading_map = question.get('headingMap')
+    if isinstance(heading_map, dict):
+        options.extend({'id': key, 'text': text} for key, text in heading_map.items())
+    catalog = {}
+    for option in options:
+        label = option if isinstance(option, str) else next((option.get(k) for k in
+            ('label', 'heading', 'title', 'content', 'description', 'name', 'value', 'text')
+            if isinstance(option.get(k), str) and option.get(k)), '') if isinstance(option, dict) else ''
+        option_id, option_text = _heading_parts(label)
+        if isinstance(option, dict) and not option_id:
+            option_id, _ = _heading_parts(option.get('roman') or option.get('key') or option.get('code') or option.get('id'))
+        if option_id and option_text:
+            catalog[option_id] = option_text
+    if heading_id and heading_id in catalog:
+        return _clean(catalog[heading_id])
+    candidate = _clean(raw_text)
+    if candidate in {_clean(text) for text in catalog.values()}:
+        return candidate
+    if heading_id and not raw_text and not catalog:
+        raise StudentCommandError(409, "Heading catalog is unavailable")
+    return candidate
+
+
 def _score(private, answers):
     questions = private['questions']
     score = total = skipped = 0
@@ -313,13 +349,17 @@ def _score(private, answers):
                 match = re.fullmatch(r'\s*([ivxlcdm]+)[.)]?(?:\s+.*)?', str(value), re.I)
                 return match.group(1).casefold() if match else None
             answer_id, correct_id = heading_id(answer), heading_id(correct)
-            if not answer_id or not correct_id:
-                raise StudentCommandError(409, "Exam scoring is unavailable")
-            earned = answer_id == correct_id
+            earned = bool(answer_id and correct_id and answer_id == correct_id)
+            if not earned:
+                expected_text = _heading_text(question, correct)
+                submitted_text = _heading_text(question, answer)
+                earned = bool(submitted_text and submitted_text == expected_text)
         elif qtype in ('MATCHING', 'DRAG_DROP', 'MAP_DRAG', 'FLOW_DRAG'):
-            earned = _clean(_resolve_option(question, answer)) == _clean(_resolve_option(question, correct))
-        elif qtype in ('BLANK', 'SHORT_ANSWER', 'TRUE_FALSE'):
-            earned = _clean(answer) in {_clean(item) for item in str(correct).split('/')}
+            earned = _clean(_resolve_option(question, answer)) in {
+                _clean(_resolve_option(question, item)) for item in str(correct).split('/')}
+        elif qtype in ('BLANK', 'SHORT_ANSWER', 'TRUE_FALSE', 'DIAGRAM_LABEL'):
+            earned = str(answer).strip().casefold() in {
+                str(item).strip().casefold() for item in str(correct).split('/')}
         else:
             raise StudentCommandError(409, "Exam scoring is unavailable")
         score += int(earned)
@@ -345,6 +385,13 @@ def submit_attempt(database, verified_uid, payload, run_transaction):
             raise StudentCommandError(409, "Stale attempt revision")
         exam = _entitled_exam(database, uid, attempt['examId'], transaction,
                               student_id=root['profile']['id'])
+        quest_ids = attempt.get('questQuestionIds')
+        if quest_ids is not None:
+            questions = exam['questions']
+            if (not isinstance(quest_ids, list) or not quest_ids or
+                    [str(q.get('id')) for q in questions[:len(quest_ids)] if isinstance(q, dict)] != quest_ids):
+                raise StudentCommandError(409, "Quest question selection is stale")
+            exam = {**exam, 'questions': questions[:len(quest_ids)]}
         score, total, skipped = _score(exam, answers)
         now = int(time.time() * 1000)
         receipt = {'attemptId': attempt_id, 'examId': attempt['examId'], 'status': 'submitted',
@@ -352,6 +399,10 @@ def submit_attempt(database, verified_uid, payload, run_transaction):
                    'skipped': skipped, 'submittedAt': now}
         result = {**receipt, 'id': attempt_id, 'quizId': attempt['examId'],
                   'studentId': root['profile']['id'], 'answers': deepcopy(answers)}
+        if quest_ids is not None:
+            result.update({'topicAssignmentId': attempt['questAssignmentId'],
+                           'topicNodeId': attempt['questNodeId'],
+                           'questQuestionIds': deepcopy(quest_ids)})
         existing_results = root.get('results', [])
         if not isinstance(existing_results, list):
             raise StudentCommandError(409, "Student results are invalid")

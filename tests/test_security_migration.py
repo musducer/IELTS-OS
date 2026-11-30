@@ -218,3 +218,19 @@ class SecurityMigrationTests(unittest.TestCase):
         self.assertEqual(refresh['writes'], {})
         self.assertEqual(refresh['staleExamContentIds'], [])
         self.assertEqual(refresh['refreshSha256'], build_refresh_plan(source, prior)['refreshSha256'])
+
+    def test_private_package_policy_and_distinct_historical_attempt_counts(self):
+        source = fixture()
+        source['workspace']['realExamPackages'] = [{'id': 'pkg', 'active': True, 'quizIds': ['q'],
+                                                     'passcode': 'private', 'targetStudentIds': ['a']}]
+        source['workspace']['quizResults'] += [
+            {'studentId': 'a', 'realExamPackageId': 'pkg', 'realExamAttemptId': 'attempt-1'},
+            {'studentId': 'a', 'realExamPackageId': 'pkg', 'realExamAttemptId': 'attempt-1'},
+            {'studentId': 'a', 'realExamPackageId': 'pkg', 'realExamAttemptId': 'attempt-2'}]
+        plan = build_plan(source)['documents']
+        self.assertEqual(plan['ielts_students/uid-a']['packageAttemptCounts'], {'pkg': 2})
+        self.assertEqual(plan['ielts_students/uid-b']['packageAttemptCounts'], {'pkg': 0})
+        self.assertEqual(plan['ielts_private_packages/pkg']['passcode'], 'private')
+        self.assertNotIn('passcode', plan['ielts_students/uid-a']['realExamPackages'][0])
+        source['workspace']['quizResults'].append({'studentId': 'a', 'realExamPackageId': 'pkg'})
+        with self.assertRaises(ValueError): build_plan(source)

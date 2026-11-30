@@ -214,6 +214,25 @@ class StudentCommandsTests(unittest.TestCase):
             'revision': 0, 'answers': {'q1': 'IV. Different heading'}}, run_transaction)
         self.assertEqual(receipt['score'], 1)
 
+    def test_heading_text_resolves_against_catalog(self):
+        self.db.rows['ielts_private_exams/exam1']['questions'] = [
+            {'id': 'q1', 'type': 'DRAG_DROP_HEADING', 'correctAnswer': 'iv',
+             'options': ['iv. Different heading', 'v. Another heading']}]
+        commands.start_attempt(self.db, 'a', self.start, run_transaction)
+        receipt = commands.submit_attempt(self.db, 'a', {'attemptId': 'attempt_123456',
+            'revision': 0, 'answers': {'q1': 'Different heading'}}, run_transaction)
+        self.assertEqual(receipt['score'], 1)
+
+    def test_diagram_label_and_drag_variants_match_frontend(self):
+        self.db.rows['ielts_private_exams/exam1']['questions'] = [
+            {'id': 'q1', 'type': 'DIAGRAM_LABEL', 'correctAnswer': 'left/LEFT SIDE'},
+            {'id': 'q2', 'type': 'DRAG_DROP', 'correctAnswer': 'B/C',
+             'options': ['A. Wrong', 'B. Right', 'C. Also right']}]
+        commands.start_attempt(self.db, 'a', self.start, run_transaction)
+        receipt = commands.submit_attempt(self.db, 'a', {'attemptId': 'attempt_123456',
+            'revision': 0, 'answers': {'q1': 'LEFT SIDE', 'q2': 'C'}}, run_transaction)
+        self.assertEqual(receipt['score'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

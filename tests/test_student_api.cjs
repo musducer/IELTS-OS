@@ -11,5 +11,14 @@ new Function('module','exports',ts.transpileModule(fs.readFileSync(require('path
   await assert.rejects(()=>out.exports.fetchStudentBootstrap('a',async()=>({uid:'a',token:''}),()=> 'a',fetcher),/sign-in/i);assert.equal(calls,1);
   await assert.rejects(()=>out.exports.fetchStudentBootstrap('a',identity,()=> 'b',fetcher),/account changed/i);
   await assert.rejects(()=>out.exports.fetchStudentBootstrap('a',identity,()=> 'a',async()=>({ok:true,json:async()=>({...fixture,uid:'b'})})),/identity mismatch/i);
+  let current='a', commandCalls=0;
+  const command=async(url,init)=>{commandCalls++;assert.equal(url,'/api/student/rewards/daily');assert.equal(init.method,'POST');assert.equal(init.headers.Authorization,'Bearer token-a');assert.deepEqual(JSON.parse(init.body),{requestId:'daily-1'});return {ok:true,json:async()=>({coins:10})};};
+  const award=await out.exports.studentRequest('a',identity,()=>current,'/api/student/rewards/daily','POST',{requestId:'daily-1'},command);
+  assert.equal(award.coins,10);assert.equal(commandCalls,1);
+  current='b';
+  await assert.rejects(()=>out.exports.studentRequest('a',identity,()=>current,'/api/student/rewards/daily','POST',{requestId:'daily-1'},command),/account changed/i);
+  assert.equal(commandCalls,1);
+  current='a';
+  await assert.rejects(()=>out.exports.studentRequest('a',identity,()=>current,'/api/student/rewards/daily','POST',{requestId:'daily-2'},async()=>{current='b';return {ok:true,json:async()=>({coins:20})}}),/account changed/i);
   console.log('PASS student bootstrap token, UID and stale-account guards');
 })().catch(e=>{console.error(e);process.exitCode=1});

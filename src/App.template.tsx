@@ -28,6 +28,7 @@ import type {
 import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
+import { fetchStudentBootstrap, type StudentBootstrap } from "./studentApi";
 const WritingFeedback = React.lazy(() => import("./WritingFeedback"));
 import {
   DEFAULT_GIFT_CATALOG,
@@ -6637,6 +6638,97 @@ useEffect(() => {
     const isCurrentAccount = () => accountEpochRef.current.epoch === subscriptionEpoch && auth.currentUser?.uid === currentUser.uid;
     syncTimeNetwork();
     const timeSyncInterval = setInterval(syncTimeNetwork, 3 * 60 * 1000); 
+    if (userRole === "STUDENT") {
+      // Student reads use only the verified UID view. Do not subscribe to the
+      // teacher workspace, quiz collection, or shared Live Arena document.
+      const controller = new AbortController();
+      let disposed = false;
+      let refreshing = false;
+      const cacheKey = `ielts_student_view_${currentUser.uid}`;
+      const applyStudentView = (view: StudentBootstrap) => {
+          if (disposed || !isCurrentAccount()) return;
+          setStudents([view.profile as unknown as Student]);
+          setHistory(view.history as Session[]);
+          setQuizResults(view.results as QuizResult[]);
+          setQuizCatalogState(view.exams as Quiz[]);
+          setSchedules(view.schedules as Schedule[]);
+          setSharedLinks(view.sharedLinks as any[]);
+          setTopicAssignments(view.topicAssignments as TopicAssignment[]);
+          setQuestProgress(view.questProgress as StudentQuestProgress[]);
+          setRealExamPackages(view.realExamPackages as any[]);
+          setGiftCatalog(normalizeGiftCatalog(view.giftCatalog));
+          setRewardMechanisms(normalizeRewardMechanisms(view.rewardMechanisms));
+          setLiveSessions(view.liveSessions as any[]);
+          setAnnouncement(view.announcement);
+          quizCatalogReadyRef.current = true;
+          // Shared-workspace writes and their offline replay must remain closed
+          // until every student mutation has a UID-scoped server command.
+          serverWorkspaceReadyRef.current = false;
+          setServerHydrated(false);
+          setHydrationError("");
+          setLoaded(true);
+      };
+      const restoreSameUidView = () => {
+        try {
+          const cached = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
+          const lists = ["history", "results", "exams", "schedules", "sharedLinks", "topicAssignments",
+            "questProgress", "realExamPackages", "giftCatalog", "rewardMechanisms", "liveSessions"];
+          if (cached?.uid !== currentUser.uid || cached?.schemaVersion !== 1 ||
+              !cached.profile?.id || typeof cached.announcement !== "string" ||
+              lists.some(key => !Array.isArray(cached[key]))) return false;
+          applyStudentView(cached as StudentBootstrap);
+          return true;
+        } catch { return false; }
+      };
+      const refreshStudent = async () => {
+        if (disposed || refreshing || !isCurrentAccount()) return;
+        refreshing = true;
+        try {
+          if (!navigator.onLine) {
+            if (!restoreSameUidView()) throw new Error("Offline view unavailable");
+            return;
+          }
+          const view = await fetchStudentBootstrap(
+            currentUser.uid,
+            async () => ({ uid: currentUser.uid, token: await currentUser.getIdToken() }),
+            () => auth.currentUser?.uid || null,
+            fetch,
+            getApiBase(),
+            controller.signal,
+          );
+          if (disposed || !isCurrentAccount()) return;
+          applyStudentView(view);
+          try { sessionStorage.setItem(cacheKey, JSON.stringify(view)); } catch { /* storage unavailable */ }
+        } catch (error) {
+          if (disposed || !isCurrentAccount() || controller.signal.aborted) return;
+          if ((!navigator.onLine || error instanceof TypeError) && restoreSameUidView()) return;
+          setHydrationError("Chưa tải được dữ liệu học viên. Bài làm trên thiết bị được giữ nguyên; hãy thử kết nối lại.");
+          console.warn("Student bootstrap unavailable:", error);
+        } finally {
+          refreshing = false;
+        }
+      };
+      const onStudentForeground = () => { void refreshStudent(); };
+      const onStudentVisibility = () => {
+        if (document.visibilityState === "visible") void refreshStudent();
+      };
+      window.addEventListener("focus", onStudentForeground);
+      window.addEventListener("online", onStudentForeground);
+      document.addEventListener("visibilitychange", onStudentVisibility);
+      void refreshStudent();
+      const studentRefreshTimer = window.setInterval(() => {
+        if (document.visibilityState === "visible") void refreshStudent();
+      }, 45000);
+      return () => {
+        disposed = true;
+        controller.abort();
+        clearInterval(timeSyncInterval);
+        window.clearInterval(studentRefreshTimer);
+        window.removeEventListener("focus", onStudentForeground);
+        window.removeEventListener("online", onStudentForeground);
+        document.removeEventListener("visibilitychange", onStudentVisibility);
+      };
+    }
 // ==========================================
 // VÁ LỖI MÀN HÌNH TRẮNG: BỘ LỌC RÁC FIREBASE
 // ==========================================
@@ -6722,13 +6814,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
     // Bọc toàn bộ dữ liệu qua hàm clean() để triệt tiêu null/undefined
     const myEmailLower = String(currentUser?.email || "").trim().toLowerCase();
     const rawStudents = clean(d.students);
-    const incomingStudents = (userRole === "STUDENT" && Array.isArray(rawStudents))
-      ? rawStudents.map((s: any) => {
-          if (!s || String(s.email || "").trim().toLowerCase() === myEmailLower) return s;
-          const { phone, dob, rate, customRate, debtMessage, vocabNotebook, vocabTombstones, errorDna, ...publicStudent } = s;
-          return publicStudent;
-        })
-      : rawStudents;
+    const incomingStudents = rawStudents;
     if (pendingCoinOperation && !pendingCoinConfirmed && Array.isArray(incomingStudents)) {
       // A delayed/mobile snapshot may still be the pre-purchase balance. Project the
       // pending operation onto that snapshot, while retaining the already optimistic
@@ -6790,9 +6876,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
       window.setTimeout(() => { if (isCurrentAccount() && serverWorkspaceReadyRef.current) void syncDataRef.current({ __coinOperation: pendingCoinOperation }); }, 0);
     }
     const serverQuizResults = clean(d.quizResults) as QuizResult[];
-    const pendingQuestSubmissions = userRole === "STUDENT" && currentUser?.email
-      ? readPendingQuestSubmissions(currentUser.email)
-      : [];
+    const pendingQuestSubmissions: ReturnType<typeof readPendingQuestSubmissions> = [];
     // A cached/local Firestore echo is not an acknowledgement. Keep the on-device
     // journal until a server-confirmed snapshot includes the result ID.
     const snapshotIsServerConfirmed = !snap.metadata?.hasPendingWrites && snap.metadata?.fromCache !== true;

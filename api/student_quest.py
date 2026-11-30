@@ -170,6 +170,191 @@ def arena_stop(database, verified_uid, payload, run_transaction):
     return run_transaction(database, command)
 
 
+def _current_assignment(database, root, assignment_id, transaction):
+    visible = root.get('topicAssignments')
+    if (not isinstance(visible, list) or
+            sum(isinstance(item, dict) and item.get('id') == assignment_id for item in visible) != 1):
+        raise QuestCommandError(403, 'Quest is unavailable')
+    workspace = _read(database.document('ielts_workspace/trung_linh_data'), transaction)
+    assignments = workspace.get('topicAssignments') if isinstance(workspace, dict) else None
+    matches = [item for item in assignments if isinstance(item, dict) and item.get('id') == assignment_id] if isinstance(assignments, list) else []
+    if len(matches) != 1:
+        raise QuestCommandError(409, 'Quest policy is not ready')
+    assignment = matches[0]
+    student_id = root['profile']['id']
+    if assignment.get('audience', 'ALL') not in ('ALL', 'SPECIFIC'):
+        raise QuestCommandError(409, 'Quest audience is invalid')
+    if assignment.get('audience') == 'SPECIFIC' and student_id not in (assignment.get('targetStudentIds') or []):
+        raise QuestCommandError(403, 'Quest is unavailable')
+    return assignment
+
+
+def _progress(root, assignment_id):
+    rows = root.get('questProgress')
+    if not isinstance(rows, list):
+        raise QuestCommandError(409, 'Quest progress migration is not ready')
+    student_id = root['profile']['id']
+    if any(not isinstance(row, dict) or row.get('studentId') != student_id for row in rows):
+        raise QuestCommandError(409, 'Quest progress ownership is invalid')
+    matches = [row for row in rows if row.get('topicAssignmentId') == assignment_id]
+    if len(matches) > 1 or matches and matches[0].get('serverVersion') != 1:
+        raise QuestCommandError(409, 'Legacy Quest progress needs verification')
+    return rows, deepcopy(matches[0]) if matches else {'serverVersion': 1, 'studentId': student_id,
+        'topicAssignmentId': assignment_id, 'attempts': {}, 'completedNodeIds': [],
+        'unlockedRewards': []}
+
+
+def _check_open(assignment, node, now):
+    starts = [value for value in (assignment.get('openDate'), node.get('openDate')) if value]
+    ends = [value for value in (assignment.get('closeDate'), node.get('closeDate')) if value]
+    if any(now < _scheduled_ms(value) for value in starts):
+        raise QuestCommandError(403, 'Quest node has not opened')
+    if any(now > _scheduled_ms(value) for value in ends):
+        raise QuestCommandError(403, 'Quest node is closed')
+
+
+def start_quest_node(database, verified_uid, payload, run_transaction):
+    uid = _identity(verified_uid)
+    assignment_id = _identifier(payload, 'assignmentId')
+    node_id = _identifier(payload, 'nodeId')
+    attempt_id = _identifier(payload, 'attemptId')
+
+    def command(transaction):
+        root_ref, root = _root(database, uid, transaction)
+        attempt_ref = database.document(f'ielts_students/{uid}/attempts/{attempt_id}')
+        existing = _read(attempt_ref, transaction)
+        if existing is not None:
+            if (existing.get('ownerUid') != uid or existing.get('questAssignmentId') != assignment_id or
+                    existing.get('questNodeId') != node_id or not isinstance(existing.get('startReceipt'), dict)):
+                raise QuestCommandError(409, 'Attempt ID is already in use')
+            return deepcopy(existing['startReceipt'])
+        assignment = _current_assignment(database, root, assignment_id, transaction)
+        nodes = assignment.get('nodes')
+        if not isinstance(nodes, list):
+            raise QuestCommandError(409, 'Quest policy is invalid')
+        matches = [(i, node) for i, node in enumerate(nodes) if isinstance(node, dict) and node.get('id') == node_id]
+        if len(matches) != 1:
+            raise QuestCommandError(403, 'Quest node is unavailable')
+        node_index, node = matches[0]
+        rows, progress = _progress(root, assignment_id)
+        attempts = progress.get('attempts')
+        if not isinstance(attempts, dict):
+            raise QuestCommandError(409, 'Quest progress is invalid')
+        if any(item.get('passed') is True for item in attempts.get(node_id, []) if isinstance(item, dict)):
+            raise QuestCommandError(403, 'Quest node is already complete')
+        if node_index > 0:
+            prior = nodes[node_index - 1]
+            if not any(item.get('passed') is True for item in attempts.get(prior['id'], []) if isinstance(item, dict)):
+                raise QuestCommandError(403, 'Previous Quest node is incomplete')
+        now = int(time.time() * 1000)
+        _check_open(assignment, node, now)
+        exam_id = node.get('testId')
+        if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
+            raise QuestCommandError(409, 'Quest exam is invalid')
+        exam = _entitled_exam(database, uid, exam_id, transaction,
+                              student_id=root['profile']['id'])
+        questions = exam['questions']
+        count = node.get('questionCount')
+        if type(count) is not int or count < 1 or count > len(questions):
+            raise QuestCommandError(409, 'Quest question policy is invalid')
+        selected = questions[:count]
+        supported = {'CHOICE', 'CHOICE_MULTIPLE', 'MATCHING', 'DRAG_DROP', 'MAP_DRAG',
+                     'FLOW_DRAG', 'DRAG_DROP_HEADING', 'BLANK', 'SHORT_ANSWER',
+                     'TRUE_FALSE', 'DIAGRAM_LABEL'}
+        ids = [str(question.get('id') or '') for question in selected if isinstance(question, dict)]
+        if (len(ids) != count or len(set(ids)) != count or not all(ids) or
+                any(question.get('type') not in supported for question in selected)):
+            raise QuestCommandError(409, 'Quest scoring is unavailable')
+        receipt = {'attemptId': attempt_id, 'examId': exam_id, 'assignmentId': assignment_id,
+                   'nodeId': node_id, 'questionIds': ids, 'revision': 0,
+                   'status': 'in_progress', 'startedAt': now}
+        transaction.set(attempt_ref, {'attemptId': attempt_id, 'examId': exam_id,
+            'ownerUid': uid, 'revision': 0, 'status': 'in_progress', 'answers': {},
+            'startedAt': now, 'questAssignmentId': assignment_id,
+            'questNodeId': node_id, 'questQuestionIds': ids,
+            'startReceipt': deepcopy(receipt)})
+        return receipt
+
+    return run_transaction(database, command)
+
+
 def complete_quest_node(database, verified_uid, payload, run_transaction):
-    _identity(verified_uid)
-    raise QuestCommandError(409, 'Quest progression requires server-verified launch context')
+    uid = _identity(verified_uid)
+    attempt_id = _identifier(payload, 'attemptId')
+    request_id = _identifier(payload, 'requestId')
+    fingerprint = _fingerprint('quest_complete', {'attemptId': attempt_id})
+
+    def command(transaction):
+        root_ref, root = _root(database, uid, transaction)
+        receipt_ref = _receipt(database, uid, request_id)
+        existing = _read(receipt_ref, transaction)
+        if existing is not None:
+            return _replay(existing, uid, fingerprint)
+        attempt = _read(database.document(f'ielts_students/{uid}/attempts/{attempt_id}'), transaction)
+        if (not isinstance(attempt, dict) or attempt.get('ownerUid') != uid or
+                attempt.get('status') != 'submitted' or
+                not isinstance(attempt.get('questQuestionIds'), list) or
+                not isinstance(attempt.get('submitReceipt'), dict)):
+            raise QuestCommandError(409, 'Quest attempt is not ready')
+        assignment_id = attempt.get('questAssignmentId')
+        node_id = attempt.get('questNodeId')
+        if not isinstance(assignment_id, str) or not isinstance(node_id, str):
+            raise QuestCommandError(409, 'Quest launch context is missing')
+        assignment = _current_assignment(database, root, assignment_id, transaction)
+        nodes = assignment.get('nodes')
+        matches = [(i, node) for i, node in enumerate(nodes) if isinstance(node, dict) and node.get('id') == node_id] if isinstance(nodes, list) else []
+        if len(matches) != 1 or matches[0][1].get('testId') != attempt.get('examId'):
+            raise QuestCommandError(409, 'Quest policy changed')
+        node_index, node = matches[0]
+        if node.get('questionCount') != len(attempt['questQuestionIds']):
+            raise QuestCommandError(409, 'Quest question policy changed')
+        if assignment.get('rewards') not in (None, []):
+            raise QuestCommandError(409, 'Quest rewards require server validation')
+        rows, progress = _progress(root, assignment_id)
+        attempts = deepcopy(progress.get('attempts'))
+        if not isinstance(attempts, dict):
+            raise QuestCommandError(409, 'Quest progress is invalid')
+        if any(item.get('resultId') == attempt_id for items in attempts.values() if isinstance(items, list)
+               for item in items if isinstance(item, dict)):
+            raise QuestCommandError(409, 'Quest attempt is already recorded')
+        receipt = attempt['submitReceipt']
+        score, total = receipt.get('score'), receipt.get('total')
+        if type(score) is not int or type(total) is not int or total < 1 or not 0 <= score <= total:
+            raise QuestCommandError(409, 'Quest score is invalid')
+        threshold = node.get('passingThresholdPercent')
+        if type(threshold) not in (int, float) or not 0 <= threshold <= 100:
+            raise QuestCommandError(409, 'Quest threshold is invalid')
+        percentage = round(100 * score / total, 2)
+        passed = percentage >= threshold
+        now = int(time.time() * 1000)
+        node_attempts = attempts.get(node_id, [])
+        if not isinstance(node_attempts, list):
+            raise QuestCommandError(409, 'Quest progress is invalid')
+        node_attempts.append({'id': attempt_id, 'resultId': attempt_id, 'score': score,
+            'totalQuestions': total, 'percentage': percentage, 'passed': passed,
+            'submittedAt': receipt.get('submittedAt', now), 'attemptCount': len(node_attempts) + 1})
+        attempts[node_id] = node_attempts
+        completed = [item['id'] for item in nodes if any(a.get('passed') is True for a in attempts.get(item['id'], [])
+                     if isinstance(a, dict))]
+        progress.update({'attempts': attempts, 'completedNodeIds': completed,
+                         'currentNodeIndex': next((i for i, item in enumerate(nodes) if item['id'] not in completed), len(nodes)),
+                         'totalAccumulatedScore': sum(max((a.get('score', 0) for a in attempts.get(item['id'], [])
+                             if isinstance(a, dict)), default=0) for item in nodes),
+                         'updatedAt': now})
+        streak = 0
+        for item in nodes:
+            first = attempts.get(item['id'], [])
+            if not first or first[0].get('passed') is not True:
+                break
+            streak += 1
+        progress['currentStreak'] = streak
+        updated_rows = [item for item in rows if item.get('topicAssignmentId') != assignment_id] + [progress]
+        response = {'attemptId': attempt_id, 'assignmentId': assignment_id, 'nodeId': node_id,
+                    'score': score, 'total': total, 'percentage': percentage, 'passed': passed,
+                    'currentNodeIndex': progress['currentNodeIndex']}
+        transaction.update(root_ref, {'questProgress': updated_rows})
+        transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
+                                      'response': deepcopy(response), 'createdAt': now})
+        return response
+
+    return run_transaction(database, command)

@@ -26,7 +26,7 @@ def _valid_destination(path):
     parts = path.split('/')
     if any(not part or part in ('.', '..') for part in parts):
         return False
-    return ((len(parts) == 2 and parts[0] in ('ielts_students', 'ielts_private_exams'))
+    return ((len(parts) == 2 and parts[0] in ('ielts_students', 'ielts_private_exams', 'ielts_private_packages'))
             or (len(parts) == 4 and parts[0] == 'ielts_students'
                 and parts[2] in ('exam_content', 'writingDrafts', 'cards')))
 

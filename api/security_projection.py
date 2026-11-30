@@ -127,13 +127,28 @@ def build_plan(payload):
                 or not isinstance(row.get('nodes', []), list)):
             raise ValueError('Invalid topic assignment audience')
         assignment_ids.add(assignment_id)
+    package_ids = set()
     for row in packages:
+        package_id = str(row.get('id') or '')
         targets = row.get('targetStudentIds', [])
-        if (row.get('audience', 'ALL') not in ('ALL', 'SPECIFIC')
+        if (not package_id or '/' in package_id or package_id in ('.', '..') or package_id in package_ids
+                or row.get('audience', 'ALL') not in ('ALL', 'SPECIFIC')
                 or (row.get('audience') == 'SPECIFIC' and (not isinstance(targets, list) or not targets
                                                          or any(str(target) not in student_ids for target in targets)))
                 or not isinstance(row.get('quizIds', []), list)):
             raise ValueError('Invalid real exam package audience')
+        package_ids.add(package_id)
+        documents[f'ielts_private_packages/{package_id}'] = copy.deepcopy(row)
+    package_attempts = {(sid, package_id): set() for sid in student_ids for package_id in package_ids}
+    for result in _rows(workspace, 'quizResults'):
+        package_id = result.get('realExamPackageId')
+        if not package_id:
+            continue
+        sid = str(result.get('studentId') or '')
+        attempt_id = str(result.get('realExamAttemptId') or '').strip()
+        if (str(package_id) not in package_ids or sid not in student_ids or not attempt_id):
+            raise ValueError('Incomplete real exam attempt ownership')
+        package_attempts[(sid, str(package_id))].add(attempt_id)
     for row in [*progress, *schedules, *sessions]:
         if str(row.get('studentId') or '') not in student_ids:
             raise ValueError('Orphan student feature record; migration stopped')
@@ -148,6 +163,8 @@ def build_plan(payload):
     for student in workspace['students']:
         sid = str(student['id']); uid = users[str(student['email']).strip().lower()]
         doc = documents[f'ielts_students/{uid}']
+        doc['packageAttemptCounts'] = {package_id: len(package_attempts[(sid, package_id)])
+                                       for package_id in sorted(package_ids)}
         visible_assignments = [row for row in assignments if row.get('audience') != 'SPECIFIC'
                                or sid in row.get('targetStudentIds', [])]
         visible_packages = [row for row in packages if row.get('active') is True
@@ -252,4 +269,4 @@ def build_refresh_plan(payload, existing_documents):
             'writes': writes, 'staleExamContentIds': sorted(stale_exams),
             'staleStudentIds': sorted(stale_students)}
 
-
+

@@ -2,7 +2,9 @@
 
 ## Student data API checkpoint — 2026-11-30
 
-Nhánh `security/uid-boundary` bổ sung `/api/student/bootstrap`, `/api/student/exams/{id}/content`, attempt start/draft/submit/review và reward commands. API dùng UID từ Firebase ID token, lấy bản đề giáo viên hiện tại làm nguồn quyền/đáp án, và bỏ answer keys khỏi dữ liệu đề cấp cho học viên. Đề có passcode hoặc lịch mở chỉ hiện metadata ở bootstrap; endpoint content kiểm passcode/lịch. Đây là API chuẩn bị, chưa được browser cutover, chưa bật rules mới và chưa có staging acceptance. Quest completion còn trả 409 để tránh ghi tiến độ không được máy chủ xác minh; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
+Nhánh `security/uid-boundary` bổ sung `/api/student/bootstrap`, `/api/student/exams/{id}/content`, attempt start/draft/submit/review và reward commands. API dùng UID từ Firebase ID token, lấy bản đề giáo viên hiện tại làm nguồn quyền/đáp án, và bỏ answer keys khỏi dữ liệu đề cấp cho học viên. Đề có passcode hoặc lịch mở chỉ hiện metadata ở bootstrap; endpoint content kiểm passcode/lịch. Đây là API chuẩn bị, chưa chuyển toàn bộ browser sang các lệnh mới, chưa bật rules mới và chưa có staging acceptance; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
+
+Checkpoint tiếp theo: Quest start chọn subset câu hỏi từ assignment giáo viên hiện tại, submit tính điểm trên subset đã khóa, complete lấy kết quả từ receipt máy chủ. Quest có reward rules hoặc tiến độ legacy chưa xác minh vẫn trả 409. `api/student_projection_refresh.py` chuẩn bị làm mới dữ liệu giáo viên theo UID nhưng chưa nối route/trigger, chưa chạy Emulator/staging. Student browser mới chuyển phần tải dữ liệu; các thao tác ghi chưa chuyển hết nên không deploy được.
 
 ## Runtime hardening — 2026-11-28
 

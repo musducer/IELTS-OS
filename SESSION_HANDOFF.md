@@ -4,6 +4,10 @@
 
 `api/security_projection.py` kiểm owner/audience và tạo per-UID projection cho exams, Quest, real exam packages, schedules, links, rewards, announcement và Live Arena; Writing draft dùng ID composite hiện hành. `tools/prepare_security_migration.py` là CLI wrapper. Core có `build_refresh_plan` thuần để tính replacement/tombstone diff từ snapshot và Auth mapping được xác minh bởi caller; chưa nối vào live write. `tools/apply_security_migration.py` kiểm digest nguồn/plan, marker staging, collision và tạo export offline mới có thể chạy lặp lại. Chưa ghi cloud, chưa restore staging, chưa đổi `firebase.json` hoặc active rules. Xem `docs/audit/SECURITY_MIGRATION.md` trước mọi rollout.
 
+### Handoff 2026-11-30
+
+`api/student_projection_refresh.py` có hàm Admin refresh theo transaction giới hạn 400 writes/8 MB, xác minh teacher custom claim và Auth email→UID, thay exam content cũ bằng tombstone, cập nhật các field nội dung và profile do giáo viên quản lý. Nó giữ nguyên coins/inventory, results, receipts, Quest progress và package attempt counts trên root đã tồn tại; không sửa drafts/cards. Projection core bổ sung `ielts_private_packages/{id}` và `packageAttemptCounts` khởi tạo từ các `realExamAttemptId` riêng biệt; thiếu attempt ID thì dừng. Focused tests: `test_security_migration.py` 20/20, `test_student_projection_refresh.py` 2/2. Chưa nối route/trigger, chưa thử Firestore Admin transaction/Emulator/staging, chưa ghi cloud hoặc deploy. Khi nối phải lấy `teacher_uid` từ ID token đã xác minh và đóng băng Auth mapping trong maintenance window vì Auth và Firestore không chung transaction.
+
 ## Student API checkpoint — 2026-11-30
 
 Nhánh `security/uid-boundary` có UID bootstrap, exam content gate, attempt/reward commands và local unit tests. Bootstrap kiểm đề giáo viên hiện tại để tránh projection cũ che đề mới hoặc lộ đề đã rút; đề có passcode/lịch chỉ trả metadata. Client vẫn còn shared workspace listeners/writes; Quest completion, live refresh/atomic apply, staging/Emulator và full browser acceptance chưa xong. Không push vào main, không đổi active rules, không deploy production từ nhánh này.
