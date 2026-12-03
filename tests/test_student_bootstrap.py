@@ -44,7 +44,12 @@ class StudentBootstrapTests(unittest.TestCase):
                 response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['profile']['id'], 's-a')
-        self.assertEqual(response.json()['exams'][0]['id'], 'q1')
+        exam = response.json()['exams'][0]
+        self.assertEqual(exam['id'], 'q1')
+        self.assertTrue(exam['contentDeferred'])
+        self.assertEqual(exam['questionCount'], 1)
+        self.assertFalse(exam['passcodeRequired'])
+        self.assertNotIn('questions', exam)
         self.assertNotIn('SECRET', response.text)
         self.assertTrue(all('/b' not in path for path in database.reads))
 

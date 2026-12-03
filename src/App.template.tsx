@@ -4287,6 +4287,11 @@ export default function IeltsSupremeOS() {
   const [keyEditingQuiz, setKeyEditingQuiz] = useState<Quiz | null>(null);
   const [activeExam, setActiveExam] = useState<Quiz | null>(null);
   const [pendingExamState, setPendingExamState] = useState<{quiz: Quiz, isPreview: boolean, isStudentTestUI: boolean} | null>(null);
+  const [reviewLoadingId, setReviewLoadingId] = useState<string | null>(null);
+  const [examLaunchLoadingId, setExamLaunchLoadingId] = useState<string | null>(null);
+  const [confirmStartLoading, setConfirmStartLoading] = useState<boolean>(false);
+  const studentExamContentCacheRef = useRef<Map<string, Quiz>>(new Map());
+  const lastStudentRefreshAtRef = useRef<number>(0);
   const refreshStudentViewRef = useRef<(() => Promise<void>) | null>(null);
   const activeAttemptIdRef = useRef<string>("");
   const activeAttemptRevisionRef = useRef<number>(0);
@@ -6845,8 +6850,10 @@ useEffect(() => {
           return true;
         } catch { return false; }
       };
-      const refreshStudent = async () => {
+      const refreshStudent = async (force = false) => {
         if (disposed || refreshing || !isCurrentAccount()) return;
+        const now = Date.now();
+        if (!force && lastStudentRefreshAtRef.current && (now - lastStudentRefreshAtRef.current) < 30000) return;
         refreshing = true;
         try {
           if (!navigator.onLine) {
@@ -6870,6 +6877,7 @@ useEffect(() => {
             controller.signal,
           );
           if (disposed || !isCurrentAccount()) return;
+          lastStudentRefreshAtRef.current = Date.now();
           applyStudentView(view);
           try { sessionStorage.setItem(cacheKey, JSON.stringify(view)); } catch { /* storage unavailable */ }
         } catch (error) {
@@ -6881,18 +6889,18 @@ useEffect(() => {
           refreshing = false;
         }
       };
-      refreshStudentViewRef.current = refreshStudent;
-      const onStudentForeground = () => { void refreshStudent(); };
+      refreshStudentViewRef.current = () => refreshStudent(true);
+      const onStudentForeground = () => { void refreshStudent(false); };
       const onStudentVisibility = () => {
-        if (document.visibilityState === "visible") void refreshStudent();
+        if (document.visibilityState === "visible") void refreshStudent(false);
       };
       window.addEventListener("focus", onStudentForeground);
       window.addEventListener("online", onStudentForeground);
       document.addEventListener("visibilitychange", onStudentVisibility);
-      void refreshStudent();
+      void refreshStudent(true);
       const studentRefreshTimer = window.setInterval(() => {
-        if (document.visibilityState === "visible") void refreshStudent();
-      }, 45000);
+        if (document.visibilityState === "visible") void refreshStudent(true);
+      }, 120000);
       return () => {
         disposed = true;
         if (refreshStudentViewRef.current === refreshStudent) refreshStudentViewRef.current = null;
@@ -12060,6 +12068,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const startExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+      if (examLaunchLoadingId) return;
       if (bannedIps.includes(studentIp) && !isTeacherPreview && !isStudentTestUI) { alert("ACCESS DENIED. Your IP has been banned from taking exams."); return; }
       const isQuestLaunch = Boolean(quiz.questContext);
       const isRealExamLaunch = Boolean(quiz.realExamContext);
@@ -12080,13 +12089,30 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   return;
               }
           }
+      }
 
-          if (isStudentUidMode() && ((quiz as any).contentLocked === true || (!Array.isArray(quiz.questions) || quiz.questions.length === 0) && !isWritingQuiz(quiz))) {
-              if (!isQuestLaunch && !isRealExamLaunch) {
+      const needsRemoteContent = isStudentUidMode() && (!isTeacherPreview || isStudentTestUI) && (
+          (quiz as any).contentLocked === true
+          || (quiz as any).contentDeferred === true
+          || ((!Array.isArray(quiz.questions) || quiz.questions.length === 0) && !isWritingQuiz(quiz))
+      );
+
+      if (needsRemoteContent) {
+          const cachedContent = studentExamContentCacheRef.current.get(quiz.id);
+          const requiresPasscode = Boolean((quiz as any).passcodeRequired || quiz.passcode);
+          if (cachedContent && !requiresPasscode && !quiz.realExamContext) {
+              resolvedQuiz = {
+                  ...quiz,
+                  ...cachedContent,
+                  ...(quiz.questContext ? { questContext: quiz.questContext } : {}),
+              };
+          } else {
+              if (!isQuestLaunch && !isRealExamLaunch && !isStudentTestUI && requiresPasscode) {
                   const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
                   if (pass === null) return;
                   enteredPasscode = pass;
               }
+              setExamLaunchLoadingId(quiz.id);
               try {
                   const contentPayload: Record<string, unknown> = {
                       ...(enteredPasscode ? { passcode: enteredPasscode } : {}),
@@ -12096,6 +12122,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                       } : {}),
                   };
                   const loadedContent = await runStudentCommand<Quiz>(`/api/student/exams/${encodeURIComponent(quiz.id)}/content`, "POST", contentPayload);
+                  studentExamContentCacheRef.current.set(quiz.id, loadedContent);
                   resolvedQuiz = {
                       ...quiz,
                       ...loadedContent,
@@ -12105,19 +12132,21 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
               } catch (err: any) {
                   alert(err?.detail || err?.message || tx("Không thể mở nội dung đề thi (sai mã bảo vệ hoặc chưa tới giờ mở).", "Unable to unlock exam content (incorrect passcode or exam not open)."));
                   return;
+              } finally {
+                  setExamLaunchLoadingId(null);
               }
-          } else if (!isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
-              const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
-              if (pass !== quiz.passcode) { alert(tx("Mã bảo vệ không đúng!", "Incorrect passcode!")); return; }
-              enteredPasscode = pass;
           }
+      } else if (!isTeacherPreview && !isStudentTestUI && !isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
+          const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
+          if (pass !== quiz.passcode) { alert(tx("Mã bảo vệ không đúng!", "Incorrect passcode!")); return; }
+          enteredPasscode = pass;
+      }
 
-          if (currentUser && !isQuestLaunch && !isRealExamLaunch) {
-              const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id && !r.topicAssignmentId && !r.realExamPackageId);
-              if (!deliveryPolicy.isPractice && myHistory.length >= deliveryPolicy.maxAttempts) {
-                  alert(tx(`Bạn đã hết số lần làm bài! (Tối đa ${deliveryPolicy.maxAttempts} lần)`, `You have used all available attempts! (Maximum ${deliveryPolicy.maxAttempts} attempts)`));
-                  return;
-              }
+      if (!isTeacherPreview && !isStudentTestUI && currentUser && !isQuestLaunch && !isRealExamLaunch) {
+          const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id && !r.topicAssignmentId && !r.realExamPackageId);
+          if (!deliveryPolicy.isPractice && myHistory.length >= deliveryPolicy.maxAttempts) {
+              alert(tx(`Bạn đã hết số lần làm bài! (Tối đa ${deliveryPolicy.maxAttempts} lần)`, `You have used all available attempts! (Maximum ${deliveryPolicy.maxAttempts} attempts)`));
+              return;
           }
       }
 
@@ -12203,6 +12232,9 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const confirmStartExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+      if (confirmStartLoading) return;
+      setConfirmStartLoading(true);
+      try {
       if (isTouchAudioHost()) void warmAndroidAudioPath();
       const a = audioRef.current;
       if (a && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
@@ -12304,11 +12336,15 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       setPendingAudioResume(null);
       audioPlayRequestRef.current = false;
       
+      setPendingExamState(null);
       setActiveExam(quizToLoad);
       setCurrentSectionIndex(0); // Reset Tab khi mở đề mới
       
       if (document.documentElement.requestFullscreen && !isPreviewMode && !isPracticeQuiz(quizToLoad)) {
           document.documentElement.requestFullscreen().catch(e => console.log(e));
+      }
+      } finally {
+          setConfirmStartLoading(false);
       }
   };
 

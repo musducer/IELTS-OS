@@ -226,6 +226,18 @@ export const getQuizCategoryBreakdown = (quiz: any): QuizCategoryBreakdownItem[]
   if (!quiz || typeof quiz !== "object") return [];
   const cached = breakdownCache.get(quiz);
   if (cached) return cached;
+  const hasFullQuestions = (Array.isArray(quiz.questions) && quiz.questions.length > 0)
+    || (Array.isArray(quiz.sections) && quiz.sections.some((s: any) => Array.isArray(s?.questions) && s.questions.length > 0));
+  if (!hasFullQuestions && Array.isArray(quiz.categoryBreakdown)) {
+    const precomputed = quiz.categoryBreakdown.map((item: any) => ({
+      categoryId: String(item.categoryId || ""),
+      label: TAXONOMY_BY_ID[String(item.categoryId || "")]?.label || String(item.label || item.categoryId || ""),
+      questionCount: Number(item.questionCount) || 0,
+      partLabels: Array.isArray(item.partLabels) ? item.partLabels : [],
+    })).filter((item: QuizCategoryBreakdownItem) => Boolean(item.categoryId));
+    breakdownCache.set(quiz, precomputed);
+    return precomputed;
+  }
   const skill = quizTaxonomySkill(quiz);
   const map = new Map<string, { label: string; parts: Map<number, string>; count: number }>();
   const add = (id: string, label: string, idx: number) => {

@@ -66,9 +66,9 @@
                   </div>
 
                   <div style={{ padding: '18px 32px', background: '#f4f5f7', borderTop: '1px solid #d1d5db', display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-                      <button className="idp-back-btn" onClick={() => setPendingExamState(null)}>Back</button>
-                      <button className="idp-start-btn" disabled={!isReadyToStart} style={{ opacity: isReadyToStart ? 1 : 0.5, cursor: isReadyToStart ? 'pointer' : 'not-allowed' }} onClick={() => {
-                          if (!isReadyToStart) return;
+                      <button className="idp-back-btn" disabled={confirmStartLoading} onClick={() => setPendingExamState(null)}>Back</button>
+                      <button className="idp-start-btn" disabled={!isReadyToStart || confirmStartLoading} style={{ opacity: (isReadyToStart && !confirmStartLoading) ? 1 : 0.5, cursor: (isReadyToStart && !confirmStartLoading) ? 'pointer' : 'not-allowed' }} onClick={() => {
+                          if (!isReadyToStart || confirmStartLoading) return;
                           if (isTouchAudioHost()) void warmAndroidAudioPath();
                           const a = audioRef.current;
                           if (a && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
@@ -76,10 +76,11 @@
                               if (a.networkState === HTMLMediaElement.NETWORK_EMPTY) a.load();
                           }
                           const { quiz, isPreview, isStudentTestUI } = pendingExamState;
-                          setPendingExamState(null);
-                          confirmStartExam(quiz, isPreview, isStudentTestUI);
+                          void confirmStartExam(quiz, isPreview, isStudentTestUI);
                       }}>
-                          {isListeningExam ? <span style={{display:'inline-flex',alignItems:'center',gap:6}}><Ico name="play" size={14} /> {isPractice ? 'Start Practice' : 'Start Test'}</span> : (isPractice ? 'Start Practice' : 'Start Test')}
+                          {confirmStartLoading
+                            ? tx("Đang vào phòng thi...", "Starting...")
+                            : (isListeningExam ? <span style={{display:'inline-flex',alignItems:'center',gap:6}}><Ico name="play" size={14} /> {isPractice ? 'Start Practice' : 'Start Test'}</span> : (isPractice ? 'Start Practice' : 'Start Test'))}
                       </button>
                   </div>
                   </div>

@@ -18,6 +18,10 @@
   - Merge `security/uid-boundary` vào `main`, deploy `vercel --prod` (`dpl_8W8wbhRadpAdxGkkChqzTwFrxYRH` -> `https://ieltsos.vercel.app`, `READY`).
   - Đổi `firebase.json` sang `firestore.secure.rules` và `firebase deploy --only firestore:rules --project ielts-os` thành công.
   - Smoke test production live: `/` 200, `/api/health` 200, anonymous 401, student bootstrap 200 (0 `correctAnswer` leaks), student direct `ielts_workspace/trung_linh_data` 403 (`DENIED`), student own root 200 (`ALLOWED`), teacher workspace 200 (`ALLOWED`), teacher `/api/teacher/projections/refresh` 200 (`writes=0`).
+- **Post-deploy Hotfix (2026-12-03 — Sửa lỗi 500 contention & tối ưu tốc độ Student Portal)**:
+  - **Sửa lỗi 500 `Aborted due to cross-transaction contention`**: `student_rewards._execute` bỏ đọc/ghi `ielts_workspace/trung_linh_data` cho các lệnh `update_session_presence`, `save_error_dna`, `acknowledge_notification*`, `acknowledge_debt`; `_run_firestore_transaction` thêm retry exponential backoff khi gặp Firestore `Aborted`.
+  - **Tối ưu `/api/student/bootstrap` (~10 MB → metadata nhẹ + TTL cache 15s)**: `student_read_model.student_bootstrap` chỉ trả `PUBLIC_EXAM_METADATA_FIELDS` + `questionCount`, `passcodeRequired`, `contentDeferred: true`, `categoryBreakdown`; nội dung đầy đủ của từng đề được tải on-demand qua `POST /api/student/exams/{id}/content` (kèm cache client `studentExamContentCacheRef`) khi bấm `START TEST` hoặc `TEST UI`. Giảm tần suất foreground refresh (cooldown 30s, interval 120s).
+  - **UX Loading & chống double-click**: Thêm `reviewLoadingId`, `examLaunchLoadingId`, `confirmStartLoading` (`"Đang mở..."`, `"Đang tải đề..."`, `"Đang vào phòng thi..."`) cho các nút Review, `START TEST`, `TEST UI`, và màn hình chờ `PENDING_EXAM`; mở Review ngay sau `/review` và claim `/api/student/rewards/review` bất đồng bộ ở nền.
 
 ## Student API & UI cutover checkpoint — 2026-11-30 (local complete, staging gated)
 

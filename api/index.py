@@ -48,10 +48,10 @@ except ImportError:  # Vercel loads api/index.py with api/ on sys.path.
     from exam_generation_durable import DurableExamGenerationStore
 
 try:
-    from api.student_read_model import StudentViewNotReady, student_bootstrap
+    from api.student_read_model import StudentViewNotReady, invalidate_quiz_catalog_cache, student_bootstrap
     from api import student_commands, student_rewards, student_quest, student_projection_refresh
 except ImportError:  # Vercel can import a Python function with api/ on sys.path.
-    from student_read_model import StudentViewNotReady, student_bootstrap
+    from student_read_model import StudentViewNotReady, invalidate_quiz_catalog_cache, student_bootstrap
     import student_commands
     import student_rewards
     import student_quest
@@ -658,13 +658,21 @@ def _run_firestore_transaction(database: Any, callback):
     """
     if not firebase_firestore:
         raise RuntimeError("Firebase Firestore support is unavailable.")
-    transaction = database.transaction()
 
     @firebase_firestore.transactional
     def run(active_transaction):
         return callback(active_transaction)
 
-    return run(transaction)
+    max_attempts = 5
+    for attempt in range(max_attempts):
+        transaction = database.transaction()
+        try:
+            return run(transaction)
+        except Exception as exc:
+            is_aborted = "Aborted" in type(exc).__name__ or "Aborted due to cross-transaction contention" in str(exc)
+            if not is_aborted or attempt == max_attempts - 1:
+                raise
+            time.sleep(0.05 * (2 ** attempt) + (0.01 * (attempt + 1)))
 
 
 def _claim_bulk_operation(database, key: str, fingerprint: str, actor: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -9002,6 +9010,7 @@ async def teacher_refresh_projections(request: Request):
     """Refresh per-UID student projections from the authoritative teacher workspace."""
     identity = _verify_api_request_guard(request, teacher_only=True, rate_bucket="teacher_projection_refresh", max_per_minute=20)
     try:
+        invalidate_quiz_catalog_cache()
         return await asyncio.to_thread(
             student_projection_refresh.refresh_student_projections,
             _firebase_admin_firestore_client(),

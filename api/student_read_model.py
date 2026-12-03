@@ -1,5 +1,7 @@
 """Build a student view from UID-owned data and current teacher exam metadata."""
 from copy import deepcopy
+import threading
+import time
 
 
 # Explicit exam allow-list. Unknown fields, including future grading metadata, stay private.
@@ -22,8 +24,80 @@ PUBLIC_EXAM_FIELDS = {
 PUBLIC_EXAM_METADATA_FIELDS = {
     'id', 'title', 'type', 'timeLimit', 'maxAttempts', 'active', 'practiceMode',
     'deliveryMode', 'audience', 'scheduledStart', 'scheduledEnd', 'tag',
-    'isSEBRequired', 'folder', 'label', 'name', 'order',
+    'isSEBRequired', 'folder', 'label', 'name', 'order', 'audioUrl', 'audioMode',
+    'allowWritingSandbox',
 }
+
+_QUIZ_CATALOG_TTL_SECONDS = 15.0
+_QUIZ_CATALOG_LOCK = threading.Lock()
+_QUIZ_CATALOG_CACHE = {}
+
+
+def invalidate_quiz_catalog_cache():
+    with _QUIZ_CATALOG_LOCK:
+        _QUIZ_CATALOG_CACHE.clear()
+
+
+def _quiz_question_count(live):
+    questions = live.get('questions')
+    if isinstance(questions, list) and questions:
+        return len(questions)
+    sections = live.get('sections')
+    if isinstance(sections, list) and sections:
+        total = sum(len(sec.get('questions') or []) for sec in sections if isinstance(sec, dict))
+        if total:
+            return total
+    writing_tasks = live.get('writingTasks')
+    if isinstance(writing_tasks, list) and writing_tasks:
+        return len(writing_tasks)
+    return 0
+
+
+def _quiz_category_breakdown(live):
+    counts = {}
+    items = live.get('questions') if isinstance(live.get('questions'), list) else []
+    if not items and isinstance(live.get('sections'), list):
+        items = [q for sec in live['sections'] if isinstance(sec, dict) for q in (sec.get('questions') or [])]
+    for q in items:
+        if not isinstance(q, dict):
+            continue
+        cid = q.get('categoryId')
+        if isinstance(cid, str) and cid:
+            counts[cid] = counts.get(cid, 0) + 1
+    return [{'categoryId': cid, 'label': cid, 'questionCount': count} for cid, count in counts.items()]
+
+
+def _load_quiz_catalog_entries(database):
+    cache_key = id(database)
+    now = time.monotonic()
+    with _QUIZ_CATALOG_LOCK:
+        cached = _QUIZ_CATALOG_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _QUIZ_CATALOG_TTL_SECONDS:
+            return cached[1]
+    entries = []
+    for exam_snapshot in database.document('ielts_workspace/trung_linh_data').collection('quizzes').stream():
+        live = exam_snapshot.to_dict() or {}
+        exam_id = live.get('id')
+        if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
+            continue
+        meta = {key: deepcopy(value) for key, value in live.items() if key in PUBLIC_EXAM_METADATA_FIELDS}
+        meta['questionCount'] = _quiz_question_count(live)
+        meta['passcodeRequired'] = bool(live.get('passcode'))
+        meta['contentDeferred'] = True
+        breakdown = _quiz_category_breakdown(live)
+        if breakdown:
+            meta['categoryBreakdown'] = breakdown
+        entries.append({
+            'id': exam_id,
+            'active': live.get('active') is True,
+            'audience': live.get('audience', 'ALL'),
+            'targetStudentIds': list(live.get('targetStudentIds') or []) if isinstance(live.get('targetStudentIds'), list) else [],
+            'hasScheduleOrPasscode': bool(live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd')),
+            'meta': meta,
+        })
+    with _QUIZ_CATALOG_LOCK:
+        _QUIZ_CATALOG_CACHE[cache_key] = (now, entries)
+    return entries
 
 
 class StudentViewNotReady(Exception):
@@ -83,29 +157,24 @@ def student_bootstrap(database, uid):
         for qid in (pkg.get('quizIds') or []) if qid
     }
     exams = []
-    for exam_snapshot in database.document('ielts_workspace/trung_linh_data').collection('quizzes').stream():
-        live = exam_snapshot.to_dict() or {}
-        exam_id = live.get('id')
-        if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
-            continue
-        is_standalone_active = live.get('active') is True
+    for entry in _load_quiz_catalog_entries(database):
+        exam_id = entry['id']
+        is_standalone_active = entry['active']
         in_quest = exam_id in quest_quiz_ids
         in_package = exam_id in package_quiz_ids
         if not is_standalone_active and not in_quest and not in_package:
             continue
         if is_standalone_active:
-            audience = live.get('audience', 'ALL')
-            targets = live.get('targetStudentIds', [])
+            audience = entry['audience']
+            targets = entry['targetStudentIds']
             if (audience not in ('ALL', 'SPECIFIC') or
-                    (audience == 'SPECIFIC' and
-                     (not isinstance(targets, list) or student_id not in targets))):
+                    (audience == 'SPECIFIC' and student_id not in targets)):
                 if not in_quest and not in_package:
                     continue
-        if (not is_standalone_active and in_package and not in_quest) or live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd'):
-            exams.append({**{key: deepcopy(value) for key, value in live.items()
-                             if key in PUBLIC_EXAM_METADATA_FIELDS}, 'contentLocked': True})
-        else:
-            exams.append(public_exam(live))
+        meta = deepcopy(entry['meta'])
+        if (not is_standalone_active and in_package and not in_quest) or entry['hasScheduleOrPasscode']:
+            meta['contentLocked'] = True
+        exams.append(meta)
     results = []
     for item in source_results:
         if not isinstance(item, dict) or item.get('hiddenFromStudent'):

@@ -87,7 +87,7 @@ _MIRRORED_STUDENT_FIELDS = (
 )
 
 
-def _execute(database, uid, payload, action, values, run_transaction, mutate):
+def _execute(database, uid, payload, action, values, run_transaction, mutate, *, mirror_workspace=True):
     uid = _identity(uid)
     request_id = _identifier(payload, 'requestId')
     fingerprint = _digest(action, values)
@@ -100,8 +100,8 @@ def _execute(database, uid, payload, action, values, run_transaction, mutate):
             if existing.get('ownerUid') != uid or existing.get('fingerprint') != fingerprint:
                 raise RewardCommandError(409, 'Request ID is already in use')
             return deepcopy(existing['response'])
-        ws_ref = database.document('ielts_workspace/trung_linh_data')
-        ws = _read(ws_ref, transaction)
+        ws_ref = database.document('ielts_workspace/trung_linh_data') if mirror_workspace else None
+        ws = _read(ws_ref, transaction) if ws_ref is not None else None
         profile = _profile(row)
         ws_extra = {}
         row_with_ws = {**row, '_ws_doc': ws, '_ws_extra': ws_extra}
@@ -109,7 +109,7 @@ def _execute(database, uid, payload, action, values, run_transaction, mutate):
         transaction.update(root_ref, {'profile': profile})
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': deepcopy(response), 'createdAt': int(time.time() * 1000)})
-        if isinstance(ws, dict):
+        if ws_ref is not None and isinstance(ws, dict):
             ws_update = dict(ws_extra)
             if isinstance(ws.get('students'), list):
                 sid = str(profile.get('id') or '')
@@ -228,7 +228,7 @@ def acknowledge_notification(database, verified_uid, payload, run_transaction):
         return {'notificationId': notification_id, 'acknowledged': True}
 
     return _execute(database, verified_uid, payload, 'notification_ack',
-                    {'notificationId': notification_id}, run_transaction, mutate)
+                    {'notificationId': notification_id}, run_transaction, mutate, mirror_workspace=False)
 
 
 def acknowledge_notifications_all(database, verified_uid, payload, run_transaction):
@@ -240,7 +240,7 @@ def acknowledge_notifications_all(database, verified_uid, payload, run_transacti
         profile['pendingNotifications'] = []
         return {'acknowledgedAll': True, 'clearedCount': cleared}
 
-    return _execute(database, verified_uid, payload, 'notification_ack_all', {}, run_transaction, mutate)
+    return _execute(database, verified_uid, payload, 'notification_ack_all', {}, run_transaction, mutate, mirror_workspace=False)
 
 
 def purchase_reward(database, verified_uid, payload, run_transaction):
@@ -475,7 +475,7 @@ def acknowledge_debt(database, verified_uid, payload, run_transaction):
         profile.pop('debtMessage', None)
         return {'acknowledged': True}
 
-    return _execute(database, verified_uid, payload, 'ack_debt', {}, run_transaction, mutate)
+    return _execute(database, verified_uid, payload, 'ack_debt', {}, run_transaction, mutate, mirror_workspace=False)
 
 
 def update_session_presence(database, verified_uid, payload, run_transaction):
@@ -500,7 +500,7 @@ def update_session_presence(database, verified_uid, payload, run_transaction):
                 'sessionClaimedAt': profile.get('sessionClaimedAt')}
 
     return _execute(database, verified_uid, payload, 'session_presence',
-                    {'sessionId': session_id, 'activeExamId': active_exam_id}, run_transaction, mutate)
+                    {'sessionId': session_id, 'activeExamId': active_exam_id}, run_transaction, mutate, mirror_workspace=False)
 
 
 _ALLOWED_DNA_KEYS = {
@@ -522,4 +522,4 @@ def save_error_dna(database, verified_uid, payload, run_transaction):
         return {'saved': True, 'signature': str(sanitized.get('signature') or '')}
 
     return _execute(database, verified_uid, payload, 'save_error_dna',
-                    {'signature': str(sanitized.get('signature') or '')}, run_transaction, mutate)
+                    {'signature': str(sanitized.get('signature') or '')}, run_transaction, mutate, mirror_workspace=False)

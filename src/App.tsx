@@ -4287,6 +4287,11 @@ export default function IeltsSupremeOS() {
   const [keyEditingQuiz, setKeyEditingQuiz] = useState<Quiz | null>(null);
   const [activeExam, setActiveExam] = useState<Quiz | null>(null);
   const [pendingExamState, setPendingExamState] = useState<{quiz: Quiz, isPreview: boolean, isStudentTestUI: boolean} | null>(null);
+  const [reviewLoadingId, setReviewLoadingId] = useState<string | null>(null);
+  const [examLaunchLoadingId, setExamLaunchLoadingId] = useState<string | null>(null);
+  const [confirmStartLoading, setConfirmStartLoading] = useState<boolean>(false);
+  const studentExamContentCacheRef = useRef<Map<string, Quiz>>(new Map());
+  const lastStudentRefreshAtRef = useRef<number>(0);
   const refreshStudentViewRef = useRef<(() => Promise<void>) | null>(null);
   const activeAttemptIdRef = useRef<string>("");
   const activeAttemptRevisionRef = useRef<number>(0);
@@ -6845,8 +6850,10 @@ useEffect(() => {
           return true;
         } catch { return false; }
       };
-      const refreshStudent = async () => {
+      const refreshStudent = async (force = false) => {
         if (disposed || refreshing || !isCurrentAccount()) return;
+        const now = Date.now();
+        if (!force && lastStudentRefreshAtRef.current && (now - lastStudentRefreshAtRef.current) < 30000) return;
         refreshing = true;
         try {
           if (!navigator.onLine) {
@@ -6870,6 +6877,7 @@ useEffect(() => {
             controller.signal,
           );
           if (disposed || !isCurrentAccount()) return;
+          lastStudentRefreshAtRef.current = Date.now();
           applyStudentView(view);
           try { sessionStorage.setItem(cacheKey, JSON.stringify(view)); } catch { /* storage unavailable */ }
         } catch (error) {
@@ -6881,18 +6889,18 @@ useEffect(() => {
           refreshing = false;
         }
       };
-      refreshStudentViewRef.current = refreshStudent;
-      const onStudentForeground = () => { void refreshStudent(); };
+      refreshStudentViewRef.current = () => refreshStudent(true);
+      const onStudentForeground = () => { void refreshStudent(false); };
       const onStudentVisibility = () => {
-        if (document.visibilityState === "visible") void refreshStudent();
+        if (document.visibilityState === "visible") void refreshStudent(false);
       };
       window.addEventListener("focus", onStudentForeground);
       window.addEventListener("online", onStudentForeground);
       document.addEventListener("visibilitychange", onStudentVisibility);
-      void refreshStudent();
+      void refreshStudent(true);
       const studentRefreshTimer = window.setInterval(() => {
-        if (document.visibilityState === "visible") void refreshStudent();
-      }, 45000);
+        if (document.visibilityState === "visible") void refreshStudent(true);
+      }, 120000);
       return () => {
         disposed = true;
         if (refreshStudentViewRef.current === refreshStudent) refreshStudentViewRef.current = null;
@@ -12060,6 +12068,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const startExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+      if (examLaunchLoadingId) return;
       if (bannedIps.includes(studentIp) && !isTeacherPreview && !isStudentTestUI) { alert("ACCESS DENIED. Your IP has been banned from taking exams."); return; }
       const isQuestLaunch = Boolean(quiz.questContext);
       const isRealExamLaunch = Boolean(quiz.realExamContext);
@@ -12080,13 +12089,30 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   return;
               }
           }
+      }
 
-          if (isStudentUidMode() && ((quiz as any).contentLocked === true || (!Array.isArray(quiz.questions) || quiz.questions.length === 0) && !isWritingQuiz(quiz))) {
-              if (!isQuestLaunch && !isRealExamLaunch) {
+      const needsRemoteContent = isStudentUidMode() && (!isTeacherPreview || isStudentTestUI) && (
+          (quiz as any).contentLocked === true
+          || (quiz as any).contentDeferred === true
+          || ((!Array.isArray(quiz.questions) || quiz.questions.length === 0) && !isWritingQuiz(quiz))
+      );
+
+      if (needsRemoteContent) {
+          const cachedContent = studentExamContentCacheRef.current.get(quiz.id);
+          const requiresPasscode = Boolean((quiz as any).passcodeRequired || quiz.passcode);
+          if (cachedContent && !requiresPasscode && !quiz.realExamContext) {
+              resolvedQuiz = {
+                  ...quiz,
+                  ...cachedContent,
+                  ...(quiz.questContext ? { questContext: quiz.questContext } : {}),
+              };
+          } else {
+              if (!isQuestLaunch && !isRealExamLaunch && !isStudentTestUI && requiresPasscode) {
                   const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
                   if (pass === null) return;
                   enteredPasscode = pass;
               }
+              setExamLaunchLoadingId(quiz.id);
               try {
                   const contentPayload: Record<string, unknown> = {
                       ...(enteredPasscode ? { passcode: enteredPasscode } : {}),
@@ -12096,6 +12122,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                       } : {}),
                   };
                   const loadedContent = await runStudentCommand<Quiz>(`/api/student/exams/${encodeURIComponent(quiz.id)}/content`, "POST", contentPayload);
+                  studentExamContentCacheRef.current.set(quiz.id, loadedContent);
                   resolvedQuiz = {
                       ...quiz,
                       ...loadedContent,
@@ -12105,19 +12132,21 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
               } catch (err: any) {
                   alert(err?.detail || err?.message || tx("Không thể mở nội dung đề thi (sai mã bảo vệ hoặc chưa tới giờ mở).", "Unable to unlock exam content (incorrect passcode or exam not open)."));
                   return;
+              } finally {
+                  setExamLaunchLoadingId(null);
               }
-          } else if (!isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
-              const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
-              if (pass !== quiz.passcode) { alert(tx("Mã bảo vệ không đúng!", "Incorrect passcode!")); return; }
-              enteredPasscode = pass;
           }
+      } else if (!isTeacherPreview && !isStudentTestUI && !isQuestLaunch && !isRealExamLaunch && quiz.passcode) {
+          const pass = prompt(tx("Nhập mã bảo vệ phòng thi (Nếu không có, cứ để trống và bấm OK):", "Enter test room passcode (If none, leave blank and click OK):"));
+          if (pass !== quiz.passcode) { alert(tx("Mã bảo vệ không đúng!", "Incorrect passcode!")); return; }
+          enteredPasscode = pass;
+      }
 
-          if (currentUser && !isQuestLaunch && !isRealExamLaunch) {
-              const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id && !r.topicAssignmentId && !r.realExamPackageId);
-              if (!deliveryPolicy.isPractice && myHistory.length >= deliveryPolicy.maxAttempts) {
-                  alert(tx(`Bạn đã hết số lần làm bài! (Tối đa ${deliveryPolicy.maxAttempts} lần)`, `You have used all available attempts! (Maximum ${deliveryPolicy.maxAttempts} attempts)`));
-                  return;
-              }
+      if (!isTeacherPreview && !isStudentTestUI && currentUser && !isQuestLaunch && !isRealExamLaunch) {
+          const myHistory = quizResults.filter(r => r.quizId === quiz.id && r.studentId === students.find(s => s.email?.toLowerCase() === currentUser.email?.toLowerCase())?.id && !r.topicAssignmentId && !r.realExamPackageId);
+          if (!deliveryPolicy.isPractice && myHistory.length >= deliveryPolicy.maxAttempts) {
+              alert(tx(`Bạn đã hết số lần làm bài! (Tối đa ${deliveryPolicy.maxAttempts} lần)`, `You have used all available attempts! (Maximum ${deliveryPolicy.maxAttempts} attempts)`));
+              return;
           }
       }
 
@@ -12203,6 +12232,9 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
   };
 
   const confirmStartExam = async (quiz: Quiz, isTeacherPreview = false, isStudentTestUI = false) => {
+      if (confirmStartLoading) return;
+      setConfirmStartLoading(true);
+      try {
       if (isTouchAudioHost()) void warmAndroidAudioPath();
       const a = audioRef.current;
       if (a && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
@@ -12304,11 +12336,15 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       setPendingAudioResume(null);
       audioPlayRequestRef.current = false;
       
+      setPendingExamState(null);
       setActiveExam(quizToLoad);
       setCurrentSectionIndex(0); // Reset Tab khi mở đề mới
       
       if (document.documentElement.requestFullscreen && !isPreviewMode && !isPracticeQuiz(quizToLoad)) {
           document.documentElement.requestFullscreen().catch(e => console.log(e));
+      }
+      } finally {
+          setConfirmStartLoading(false);
       }
   };
 
@@ -18967,9 +19003,9 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   </div>
 
                   <div style={{ padding: '18px 32px', background: '#f4f5f7', borderTop: '1px solid #d1d5db', display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
-                      <button className="idp-back-btn" onClick={() => setPendingExamState(null)}>Back</button>
-                      <button className="idp-start-btn" disabled={!isReadyToStart} style={{ opacity: isReadyToStart ? 1 : 0.5, cursor: isReadyToStart ? 'pointer' : 'not-allowed' }} onClick={() => {
-                          if (!isReadyToStart) return;
+                      <button className="idp-back-btn" disabled={confirmStartLoading} onClick={() => setPendingExamState(null)}>Back</button>
+                      <button className="idp-start-btn" disabled={!isReadyToStart || confirmStartLoading} style={{ opacity: (isReadyToStart && !confirmStartLoading) ? 1 : 0.5, cursor: (isReadyToStart && !confirmStartLoading) ? 'pointer' : 'not-allowed' }} onClick={() => {
+                          if (!isReadyToStart || confirmStartLoading) return;
                           if (isTouchAudioHost()) void warmAndroidAudioPath();
                           const a = audioRef.current;
                           if (a && a.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
@@ -18977,10 +19013,11 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                               if (a.networkState === HTMLMediaElement.NETWORK_EMPTY) a.load();
                           }
                           const { quiz, isPreview, isStudentTestUI } = pendingExamState;
-                          setPendingExamState(null);
-                          confirmStartExam(quiz, isPreview, isStudentTestUI);
+                          void confirmStartExam(quiz, isPreview, isStudentTestUI);
                       }}>
-                          {isListeningExam ? <span style={{display:'inline-flex',alignItems:'center',gap:6}}><Ico name="play" size={14} /> {isPractice ? 'Start Practice' : 'Start Test'}</span> : (isPractice ? 'Start Practice' : 'Start Test')}
+                          {confirmStartLoading
+                            ? tx("Đang vào phòng thi...", "Starting...")
+                            : (isListeningExam ? <span style={{display:'inline-flex',alignItems:'center',gap:6}}><Ico name="play" size={14} /> {isPractice ? 'Start Practice' : 'Start Test'}</span> : (isPractice ? 'Start Practice' : 'Start Test'))}
                       </button>
                   </div>
                   </div>
@@ -23163,6 +23200,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
     };
 
     const handleReviewQuiz = async (r: QuizResult) => {
+        if (reviewLoadingId) return;
         if (r.topicAssignmentId && r.questPassed !== true) {
             alert(questTx('Bạn cần đạt ngưỡng của chặng này trước khi mở phần Review.', 'You need to meet this step\'s threshold before opening Review.'));
             return;
@@ -23177,6 +23215,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
           ? normalizeExamSections({ ...catalogQuiz, questions: catalogQuiz.questions.filter(question => questionIds.has(question.id)) })
           : catalogQuiz;
         if (isStudentUidMode()) {
+            setReviewLoadingId(r.id);
             try {
                 baseQuizForReview = await hydrateQuizForStudentReview(baseQuizForReview, r.id);
                 if (questionIds && Array.isArray(baseQuizForReview.questions)) {
@@ -23188,17 +23227,18 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
             } catch (err: any) {
                 alert(err?.detail || err?.message || questTx('Chưa thể mở phần Review cho bài thi này.', 'Review is currently unavailable for this exam.'));
                 return;
+            } finally {
+                setReviewLoadingId(null);
             }
             setReviewQuiz({quiz: baseQuizForReview, result: r});
             setReviewSectionIdx(-1);
             setReviewActiveQuestionId(null);
             const reviewed = Array.isArray(me.inventory?.reviewedQuizzes) ? me.inventory!.reviewedQuizzes : [];
             if (!reviewed.includes(r.id)) {
-                try {
-                    const rewardResp = await runStudentCommand<any>("/api/student/rewards/review", "POST", {
-                        requestId: `rev_${r.id}`,
-                        resultId: r.id,
-                    });
+                void runStudentCommand<any>("/api/student/rewards/review", "POST", {
+                    requestId: `rev_${r.id}`,
+                    resultId: r.id,
+                }).then((rewardResp) => {
                     const awarded = Number(rewardResp?.awardedCoins) || 0;
                     const nextReviewed = Array.isArray(rewardResp?.reviewedQuizzes) ? rewardResp.reviewedQuizzes : [...reviewed, r.id];
                     setStudents(prev => prev.map(s => s.id === me.id ? {
@@ -23209,11 +23249,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                     if (awarded > 0) {
                         alert(tx(`CHIẾN THẦN REVIEW: +${awarded} Xu vì đã xem lại lỗi sai trong bài thi!`, `REVIEW MASTER: +${awarded} Coins for reviewing exam errors!`));
                     }
-                } catch (err: any) {
+                }).catch((err: any) => {
                     if (!(err instanceof StudentApiError && err.status === 409)) {
                         console.warn("Review reward claim skipped:", err);
                     }
-                }
+                });
             }
             return;
         }
@@ -23978,8 +24018,8 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                             <span style={{ fontSize: 13, fontWeight: 900, color: C.accent }}>Band {r.band}</span>
                             <div style={{ fontSize: 10, color: C.sub }}>{r.score}/{r.total}</div>
                           </div>
-                          <button onClick={() => handleReviewQuiz(r)} style={{ fontSize: 11, fontWeight: 700, background: C.card, border: `1px solid ${C.border}`, color: C.text, padding: '5px 9px', borderRadius: 6, cursor: 'pointer' }}>
-                            {t('view_review')}
+                          <button disabled={Boolean(reviewLoadingId)} onClick={() => handleReviewQuiz(r)} style={{ fontSize: 11, fontWeight: 700, background: C.card, border: `1px solid ${C.border}`, color: C.text, padding: '5px 9px', borderRadius: 6, cursor: reviewLoadingId ? 'wait' : 'pointer', opacity: reviewLoadingId ? 0.65 : 1 }}>
+                            {reviewLoadingId === r.id ? tx('Đang mở...', 'Opening...') : t('view_review')}
                           </button>
                         </div>
                       </div>
@@ -25236,7 +25276,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                           {activeRewards.length > 0 && <div className="quest-detail-reward"><span className="quest-detail-reward-icon"><Ico name="gift" size={17} color={activeMeta.color} /></span><span><div className="quest-detail-reward-label">{questTx('Quà đạt mốc', 'Milestone reward')}</div><div className="quest-detail-reward-value">{activeRewards.map(formatQuestReward).filter(Boolean).join(' + ')}</div></span></div>}
                           <div className="quest-detail-actions">
                             {(activeState === 'available' || activeState === 'retry') && <button className="quest-detail-primary" onClick={() => startTopicQuestNode(assignment, activeNode)} disabled={questLaunchLoading === activeNode.id}><Ico name="play" size={15} /> {questLaunchLoading === activeNode.id ? questTx('ĐANG MỞ...', 'OPENING...') : activeState === 'retry' ? questTx('LÀM LẠI BÀI', 'RETRY TEST') : questTx('BẮT ĐẦU LÀM BÀI', 'START TEST')}</button>}
-                            {activeState === 'completed' && activeResult && <button className="quest-detail-secondary" onClick={() => handleReviewQuiz(activeResult)}><Ico name="eye" size={15} /> {questTx('Xem lại đáp án', 'Review answers')}</button>}
+                            {activeState === 'completed' && activeResult && <button className="quest-detail-secondary" disabled={Boolean(reviewLoadingId)} onClick={() => handleReviewQuiz(activeResult)}><Ico name="eye" size={15} /> {reviewLoadingId === activeResult.id ? questTx('Đang mở...', 'Opening...') : questTx('Xem lại đáp án', 'Review answers')}</button>}
                           </div>
                           {activeState === 'completed' && !activeResult && <div className="quest-detail-state-copy">{questTx('Bạn đã đạt chặng này. Kết quả Review đang được đồng bộ.', 'You passed this step. Its Review result is still syncing.')}</div>}
                           {activeState === 'locked' && <div className="quest-detail-state-copy">{questTx('Hoàn thành chặng ngay trước đó để mở khóa.', 'Complete the previous step to unlock this one.')}</div>}
@@ -25619,7 +25659,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                 <span style={{fontSize: 10, background: C.card, padding: '2px 6px', borderRadius: 4}}>{q.type}</span>
                             </div>
                             <div style={{fontSize: 12, color: C.sub, marginTop: 4, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6}}>
-                                <span>{q.timeLimit} {t('time_limit')} • {(q.questions || []).length} {t('questions_count')} • {attemptDisplay}</span>
+                                <span>{q.timeLimit} {t('time_limit')} • {typeof (q as any).questionCount === 'number' ? (q as any).questionCount : (q.questions || []).length} {t('questions_count')} • {attemptDisplay}</span>
                                 {latestResult && (
                                   <span style={{fontSize: 11, fontWeight: 700, color: C.succ, background: `${C.succ}15`, padding: '1px 6px', borderRadius: 4}}>
                                     ✓ {tx('Đã làm', 'Completed')}{latestResult.band ? ` · Band ${latestResult.band}` : ''} ({latestResult.score}/{latestResult.total})
@@ -25647,19 +25687,19 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                         </div>
                         {(isAvailable && !isLockedByOtherDevice) ? (
                             <div style={{display: 'flex', gap: 10, flexShrink: 0}}>
-                                <button onClick={() => {
-                                    startExam(q, true, true);
-                                }} style={{ background: C.card, color: C.text, padding: "8px 15px", border: `1px solid ${C.border}`, borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 12 }} title={t('tip_test_ui')}><Ico name="monitor" size={13} /> {t('test_ui_btn')}</button>
-                                <button onClick={() => {
+                                <button disabled={Boolean(examLaunchLoadingId)} onClick={() => {
+                                    void startExam(q, true, true);
+                                }} style={{ background: C.card, color: C.text, padding: "8px 15px", border: `1px solid ${C.border}`, borderRadius: 6, fontWeight: 700, cursor: examLaunchLoadingId ? 'wait' : 'pointer', opacity: examLaunchLoadingId ? 0.65 : 1, fontSize: 12 }} title={t('tip_test_ui')}><Ico name="monitor" size={13} /> {examLaunchLoadingId === q.id ? tx('Đang tải...', 'Loading...') : t('test_ui_btn')}</button>
+                                <button disabled={Boolean(examLaunchLoadingId)} onClick={() => {
                                     const currentLocalSession = localStorage.getItem("ielts_os_device_session") || "";
                                     const nx = students.map(s => s.id === me.id ? { ...s, activeExamId: q.id, currentSessionId: currentLocalSession } : s);
                                     setStudents(nx);
                                     if (!isStudentUidMode()) syncData({ students: nx });
                                     void startExam(q, false);
-                                }} style={{ background: C.accent, color: "#fff", padding: "8px 20px", boxShadow: `0 4px 10px ${C.accent}40`, border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer' }}>{t('enter_exam')}</button>
+                                }} style={{ background: C.accent, color: "#fff", padding: "8px 20px", boxShadow: `0 4px 10px ${C.accent}40`, border: 'none', borderRadius: 6, fontWeight: 700, cursor: examLaunchLoadingId ? 'wait' : 'pointer', opacity: examLaunchLoadingId && examLaunchLoadingId !== q.id ? 0.65 : 1 }}>{examLaunchLoadingId === q.id ? tx('Đang tải đề...', 'Loading...') : t('enter_exam')}</button>
                             </div>
                         ) : isLockedByOtherDevice ? (
-                            <button onClick={() => {
+                            <button disabled={Boolean(examLaunchLoadingId)} onClick={() => {
                                 if(confirm(tx("BÀI THI NÀY ĐANG ĐƯỢC MỞ Ở MỘT THIẾT BỊ KHÁC!\n\nNếu bạn tiếp tục, phiên làm bài ở thiết bị kia sẽ bị hủy bỏ và đá văng. Bạn có chắc chắn muốn ép buộc vào thi?", "THIS EXAM IS OPEN ON ANOTHER DEVICE!\n\nIf you continue, the session on that device will be terminated immediately. Are you sure you want to force entry?"))) {
                                     const currentLocalSession = localStorage.getItem("ielts_os_device_session") || "";
                                     const nx = students.map(s => s.id === me.id ? { ...s, activeExamId: q.id, currentSessionId: currentLocalSession } : s);
@@ -25675,7 +25715,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                     }
                                     void startExam(q, false);
                                 }
-                            }} style={{ background: C.warn, color: "#fff", padding: "8px 15px", border: 'none', borderRadius: 6, fontWeight: 700, cursor: 'pointer', fontSize: 11, flexShrink: 0 }}>{t('force_take')}</button>
+                            }} style={{ background: C.warn, color: "#fff", padding: "8px 15px", border: 'none', borderRadius: 6, fontWeight: 700, cursor: examLaunchLoadingId ? 'wait' : 'pointer', opacity: examLaunchLoadingId && examLaunchLoadingId !== q.id ? 0.65 : 1, fontSize: 11, flexShrink: 0 }}>{examLaunchLoadingId === q.id ? tx('Đang tải đề...', 'Loading...') : t('force_take')}</button>
                         ) : (
                             <span style={{background: `${C.err}20`, color: C.err, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 700, flexShrink: 0}}>{badgeText}</span>
                         )}
@@ -26350,6 +26390,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                               )}
                               <button
                                 type="button"
+                                disabled={Boolean(reviewLoadingId)}
                                 onClick={() => handleReviewQuiz(r)}
                                 style={{
                                   fontSize: 11,
@@ -26359,12 +26400,13 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                   color: '#fff',
                                   padding: '7px 14px',
                                   borderRadius: 6,
-                                  cursor: 'pointer',
+                                  cursor: reviewLoadingId ? 'wait' : 'pointer',
+                                  opacity: reviewLoadingId && reviewLoadingId !== r.id ? 0.65 : 1,
                                   whiteSpace: 'nowrap',
                                   boxShadow: `0 2px 6px ${C.accent}35`
                                 }}
                               >
-                                {t('view_review')}
+                                {reviewLoadingId === r.id ? tx('Đang mở...', 'Opening...') : t('view_review')}
                               </button>
                             </div>
                           </div>
@@ -26431,6 +26473,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                       </span>
                                       <button
                                         type="button"
+                                        disabled={Boolean(reviewLoadingId)}
                                         onClick={() => handleReviewQuiz(att)}
                                         style={{
                                           fontSize: 10.5,
@@ -26440,10 +26483,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                           color: C.text,
                                           padding: '4px 8px',
                                           borderRadius: 4,
-                                          cursor: 'pointer'
+                                          cursor: reviewLoadingId ? 'wait' : 'pointer',
+                                          opacity: reviewLoadingId && reviewLoadingId !== att.id ? 0.65 : 1,
                                         }}
                                       >
-                                        {tx('Xem lại', 'Review')}
+                                        {reviewLoadingId === att.id ? tx('Đang mở...', 'Opening...') : tx('Xem lại', 'Review')}
                                       </button>
                                     </div>
                                   </div>
