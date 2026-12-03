@@ -904,6 +904,51 @@
           );
       };
 
+      const rvNormalizedEvidenceCorpus = (() => {
+          const rawParts: string[] = [];
+          if (reviewQuiz.quiz.passage) rawParts.push(String(reviewQuiz.quiz.passage));
+          if (reviewQuiz.quiz.transcript) rawParts.push(String(reviewQuiz.quiz.transcript));
+          if (Array.isArray(reviewQuiz.quiz.sections)) {
+              reviewQuiz.quiz.sections.forEach((s: any) => {
+                  if (s?.passage) rawParts.push(String(s.passage));
+                  if (s?.transcript) rawParts.push(String(s.transcript));
+              });
+          }
+          return rawParts
+              .join(" ")
+              .replace(/<[^>]+>/g, " ")
+              .replace(/&nbsp;/gi, " ")
+              .replace(/&amp;/gi, "&")
+              .replace(/&quot;/gi, '"')
+              .replace(/&#39;|&apos;/gi, "'")
+              .toLowerCase()
+              .replace(/[^a-z0-9']+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+      })();
+
+      const rvIsVerifiedEvidenceQuote = (quoteInner: string): boolean => {
+          if (!quoteInner || quoteInner.length < 10) return false;
+          // Never treat Vietnamese prose as verbatim English IELTS passage/transcript evidence.
+          if (/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(quoteInner)) return false;
+          const norm = quoteInner
+              .toLowerCase()
+              .replace(/[^a-z0-9']+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+          const words = norm.split(" ").filter(Boolean);
+          if (words.length < 3) return false;
+          if (!rvNormalizedEvidenceCorpus) return false;
+          if (rvNormalizedEvidenceCorpus.includes(norm)) return true;
+          // Handle truncated quotes with ellipses by checking 4-word head/tail anchors.
+          if (words.length >= 4) {
+              const head = words.slice(0, 4).join(" ");
+              const tail = words.slice(-4).join(" ");
+              if (rvNormalizedEvidenceCorpus.includes(head) || rvNormalizedEvidenceCorpus.includes(tail)) return true;
+          }
+          return false;
+      };
+
       // Rich Text & Markdown Renderer (supports **bold**, *italic*, "quotes", [MM:SS] timestamps, and nested bullet lists)
       const rvRenderInlineTokens = (textStr: string, keyPrefix: string, question?: any): React.ReactNode[] => {
           const tokenRegex = /(\*\*[^*\n]+\*\*|\*(?!\s)[^*\n]+(?<!\s)\*|_(?!\s)[^_\n]+(?<!\s)_|\[\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:[-–—~]|to)\s*\d{1,2}:\d{2}(?::\d{2})?)?\]|"[^"\n]{2,260}"|“[^”\n]{2,260}”)/g;
@@ -944,7 +989,7 @@
                   );
               } else if ((tok.startsWith('"') && tok.endsWith('"')) || (tok.startsWith("“") && tok.endsWith("”"))) {
                   const quoteInner = tok.slice(1, -1).replace(/^"+|"+$/g, "").trim();
-                  const canJump = quoteInner.length >= 12 && quoteInner.split(/\s+/).length >= 3;
+                  const canJump = rvIsVerifiedEvidenceQuote(quoteInner);
                   if (canJump) {
                       nodes.push(
                           <em
@@ -960,7 +1005,7 @@
                           </em>
                       );
                   } else {
-                      nodes.push(<em key={k} className="rv-md-quote">“{quoteInner}”</em>);
+                      nodes.push(tok);
                   }
               } else {
                   nodes.push(tok);
