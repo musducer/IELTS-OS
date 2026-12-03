@@ -80,6 +80,13 @@ def _mechanism(row, event, *, optional=False):
     return amount
 
 
+_MIRRORED_STUDENT_FIELDS = (
+    'coins', 'inventory', 'currentStreak', 'lastLoginDate', 'lastDailyClaimDay',
+    'pendingNotifications', 'debtMessage', 'errorDna', 'currentSessionId',
+    'sessionClaimedAt', 'activeExamId', 'vocabGameDaily',
+)
+
+
 def _execute(database, uid, payload, action, values, run_transaction, mutate):
     uid = _identity(uid)
     request_id = _identifier(payload, 'requestId')
@@ -93,11 +100,37 @@ def _execute(database, uid, payload, action, values, run_transaction, mutate):
             if existing.get('ownerUid') != uid or existing.get('fingerprint') != fingerprint:
                 raise RewardCommandError(409, 'Request ID is already in use')
             return deepcopy(existing['response'])
+        ws_ref = database.document('ielts_workspace/trung_linh_data')
+        ws = _read(ws_ref, transaction)
         profile = _profile(row)
-        response = mutate(transaction, row, profile)
+        ws_extra = {}
+        row_with_ws = {**row, '_ws_doc': ws, '_ws_extra': ws_extra}
+        response = mutate(transaction, row_with_ws, profile)
         transaction.update(root_ref, {'profile': profile})
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': deepcopy(response), 'createdAt': int(time.time() * 1000)})
+        if isinstance(ws, dict):
+            ws_update = dict(ws_extra)
+            if isinstance(ws.get('students'), list):
+                sid = str(profile.get('id') or '')
+                updated_students = []
+                changed = False
+                for s in ws['students']:
+                    if isinstance(s, dict) and str(s.get('id') or '') == sid:
+                        merged = dict(s)
+                        for key in _MIRRORED_STUDENT_FIELDS:
+                            if key in profile:
+                                merged[key] = deepcopy(profile[key])
+                            elif key in merged:
+                                merged.pop(key, None)
+                        updated_students.append(merged)
+                        changed = True
+                    else:
+                        updated_students.append(s)
+                if changed:
+                    ws_update['students'] = updated_students
+            if ws_update:
+                transaction.update(ws_ref, ws_update)
         return response
 
     return run_transaction(database, command)
@@ -387,11 +420,10 @@ def use_reward(database, verified_uid, payload, run_transaction):
             'redeemed': False,
         }
         # Mirror reward code into teacher workspace ledger when present so teacher verification works seamlessly.
-        ws_ref = database.document('ielts_workspace/trung_linh_data')
-        ws = _read(ws_ref, transaction)
+        ws = row.get('_ws_doc')
         if isinstance(ws, dict):
             existing_codes = ws.get('rewardCodes') if isinstance(ws.get('rewardCodes'), list) else []
-            transaction.update(ws_ref, {'rewardCodes': [*existing_codes, ledger_entry]})
+            row['_ws_extra']['rewardCodes'] = [*existing_codes, ledger_entry]
         transaction.set(database.document(f'ielts_students/{uid}/rewardCodes/{code}'), ledger_entry)
         return {'itemId': resolved_id, 'itemName': name, 'remaining': count - 1, 'code': code,
                 'inventory': deepcopy(profile['inventory'])}

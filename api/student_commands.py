@@ -661,6 +661,9 @@ def submit_attempt(database, verified_uid, payload, run_transaction):
         existing_results = root.get('results', [])
         if not isinstance(existing_results, list):
             raise StudentCommandError(409, "Student results are invalid")
+        # Read teacher workspace BEFORE any transaction writes (Firestore requires reads before writes).
+        ws_ref = database.document('ielts_workspace/trung_linh_data')
+        ws = _read(ws_ref, transaction)
         root_update = {'results': [*existing_results, result]}
         if awarded_coins > 0:
             root_update['profile'] = profile
@@ -669,6 +672,21 @@ def submit_attempt(database, verified_uid, payload, run_transaction):
                                          'submitFingerprint': fingerprint,
                                          'submitReceipt': deepcopy(receipt)})
         transaction.update(root_ref, root_update)
+        # Mirror submitted result (and earned coins) into teacher workspace so teacher sees live submissions & Writing essays immediately.
+        if isinstance(ws, dict):
+            ws_update = {}
+            ws_results = ws.get('quizResults')
+            if isinstance(ws_results, list):
+                if not any(isinstance(r, dict) and str(r.get('id') or '') == attempt_id for r in ws_results):
+                    ws_update['quizResults'] = [result, *ws_results]
+            if awarded_coins > 0 and isinstance(ws.get('students'), list):
+                sid = root['profile']['id']
+                ws_update['students'] = [
+                    {**s, 'coins': profile['coins']} if isinstance(s, dict) and str(s.get('id') or '') == sid else s
+                    for s in ws['students']
+                ]
+            if ws_update:
+                transaction.update(ws_ref, ws_update)
         return receipt
 
     return run_transaction(database, command)

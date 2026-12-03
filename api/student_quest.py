@@ -138,10 +138,14 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
                 raise QuestCommandError(409, 'Live exam state is invalid')
             answered = sum(1 for q in questions if answers.get(str(q.get('id'))) not in (None, '', []))
         student_id = root['profile']['id']
+        student_email = str(root['profile'].get('email') or '').strip().lower()
         sessions = _own_sessions(root, student_id)
         prior_cheat = any(row.get('isCheating') is True for row in sessions) or client_cheating
+        # Read teacher Live Arena document before transaction writes so teacher sees real-time progress.
+        live_ref = database.document('ielts_workspace/live_arena')
+        live_doc = _read(live_ref, transaction)
         now = int(time.time() * 1000)
-        session = {'id': student_id, 'studentId': student_id,
+        session = {'id': student_email or student_id, 'studentId': student_id,
                    'studentName': str(root['profile'].get('name') or ''),
                    'quizId': attempt['examId'], 'quizTitle': str(exam.get('title') or ''),
                    'answeredCount': answered, 'totalQ': total, 'lastUpdate': now,
@@ -150,6 +154,13 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
         transaction.update(root_ref, {'liveSessions': [session]})
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': response, 'createdAt': now})
+        if isinstance(live_doc, dict):
+            existing_live = live_doc.get('sessions') if isinstance(live_doc.get('sessions'), list) else []
+            filtered = [row for row in existing_live if isinstance(row, dict)
+                        and str(row.get('studentId') or '') != student_id
+                        and (not student_email or str(row.get('id') or '').strip().lower() != student_email)]
+            filtered.append(session)
+            transaction.update(live_ref, {'sessions': filtered})
         return response
 
     return run_transaction(database, command)
@@ -166,11 +177,20 @@ def arena_stop(database, verified_uid, payload, run_transaction):
         existing = _read(receipt_ref, transaction)
         if existing is not None:
             return _replay(existing, uid, fingerprint)
-        _own_sessions(root, root['profile']['id'])
+        student_id = root['profile']['id']
+        student_email = str(root['profile'].get('email') or '').strip().lower()
+        _own_sessions(root, student_id)
+        live_ref = database.document('ielts_workspace/live_arena')
+        live_doc = _read(live_ref, transaction)
         response = {'stopped': True}
         transaction.update(root_ref, {'liveSessions': []})
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': response, 'createdAt': int(time.time() * 1000)})
+        if isinstance(live_doc, dict) and isinstance(live_doc.get('sessions'), list):
+            filtered = [row for row in live_doc['sessions'] if isinstance(row, dict)
+                        and str(row.get('studentId') or '') != student_id
+                        and (not student_email or str(row.get('id') or '').strip().lower() != student_email)]
+            transaction.update(live_ref, {'sessions': filtered})
         return response
 
     return run_transaction(database, command)
@@ -468,6 +488,9 @@ def complete_quest_node(database, verified_uid, payload, run_transaction):
                     'questProgress': deepcopy(progress)}
         if profile_mutated:
             response['coins'] = profile['coins']
+        # Read workspace before transaction writes to mirror Quest progress, questPassed & rewards for teacher UI.
+        ws_ref = database.document('ielts_workspace/trung_linh_data')
+        ws = _read(ws_ref, transaction)
         root_update = {'questProgress': updated_rows}
         if profile_mutated:
             root_update['profile'] = profile
@@ -476,6 +499,28 @@ def complete_quest_node(database, verified_uid, payload, run_transaction):
         transaction.update(root_ref, root_update)
         transaction.set(receipt_ref, {'ownerUid': uid, 'fingerprint': fingerprint,
                                       'response': deepcopy(response), 'createdAt': now})
+        if isinstance(ws, dict):
+            ws_update = {}
+            sid = root['profile']['id']
+            ws_qp = ws.get('questProgress')
+            if isinstance(ws_qp, list):
+                ws_update['questProgress'] = [
+                    item for item in ws_qp
+                    if not (isinstance(item, dict) and str(item.get('studentId') or '') == sid and str(item.get('topicAssignmentId') or '') == assignment_id)
+                ] + [deepcopy(progress)]
+            if isinstance(ws.get('quizResults'), list):
+                ws_update['quizResults'] = [
+                    {**r, 'questPassed': passed} if isinstance(r, dict) and str(r.get('id') or '') == attempt_id else r
+                    for r in ws['quizResults']
+                ]
+            if profile_mutated and isinstance(ws.get('students'), list):
+                ws_update['students'] = [
+                    {**s, 'coins': profile['coins'], 'inventory': deepcopy(profile['inventory'])}
+                    if isinstance(s, dict) and str(s.get('id') or '') == sid else s
+                    for s in ws['students']
+                ]
+            if ws_update:
+                transaction.update(ws_ref, ws_update)
         return response
 
     return run_transaction(database, command)

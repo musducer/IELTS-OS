@@ -74,16 +74,19 @@ class QuestBoundaryTests(unittest.TestCase):
                 'packageAttemptId': 'package_attempt_123'}, run_tx)
 
     def test_arena_heartbeat_is_derived_from_own_attempt_and_stop_is_idempotent(self):
+        self.db.rows['ielts_workspace/live_arena'] = {'sessions': []}
         payload = {'requestId': 'heartbeat_request_123', 'attemptId': 'attempt_123',
                    'studentId': 'student-b', 'answeredCount': 999, 'totalQ': 1}
         first = quest.arena_heartbeat(self.db, 'a', payload, run_tx)
         self.assertEqual(quest.arena_heartbeat(self.db, 'a', payload, run_tx), first)
         self.assertEqual((first['answeredCount'], first['totalQ']), (1, 2))
         self.assertEqual(self.db.rows['ielts_students/a']['liveSessions'][0]['studentId'], 'student-a')
+        self.assertEqual(self.db.rows['ielts_workspace/live_arena']['sessions'][0]['studentId'], 'student-a')
         stop = {'requestId': 'stop_request_123'}
         quest.arena_stop(self.db, 'a', stop, run_tx)
         quest.arena_stop(self.db, 'a', stop, run_tx)
         self.assertEqual(self.db.rows['ielts_students/a']['liveSessions'], [])
+        self.assertEqual(self.db.rows['ielts_workspace/live_arena']['sessions'], [])
 
     def test_quest_progression_fails_closed_without_server_launch_context(self):
         with self.assertRaises(quest.QuestCommandError) as caught:
