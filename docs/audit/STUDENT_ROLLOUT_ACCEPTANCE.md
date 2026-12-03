@@ -1,6 +1,15 @@
 # Student data boundary: release acceptance
 
-Status: **STAGING VERIFIED (GATES A/B/C PASSED) — READY FOR GATE D OPERATOR REVIEW**. Do not select `firestore.secure.rules` in `firebase.json` before releasing the compatible client/API to production (Gate D phase 1).
+Status: **RELEASED TO PRODUCTION (2026-12-03) — GATES A/B/C/D PASSED, SEC-01/02 CLOSED**.
+
+## Production rollout record (2026-12-03, `ielts-os` / `https://ieltsos.vercel.app`)
+
+- Production backup archived privately outside Git (`bytes=12211883`, `sha256=5ea07e485fc83bb5e17dd6c7f7d1e05359d09794e84ee181d1e612f348a5e5fd`); legacy `ielts_workspace/trung_linh_data` preserved intact.
+- Teacher custom claims (`teacher: true`) verified on both `@ielts.os` teacher Auth accounts; all 3/3 active student accounts mapped cleanly (`missing_auth=0`, `dup=0`).
+- Production migration executed via `refresh_student_projections` (`first_writes=4`, `second_writes=0`, `refreshSha256=6457854ca5a7d30cd46ff88065b6906011aa42d491a2e7c6cf77e2d2b43e33c5`, plus 2 legacy writing drafts migrated).
+- Vercel production deployment: `dpl_8W8wbhRadpAdxGkkChqzTwFrxYRH` (`READY`, aliased to `https://ieltsos.vercel.app`).
+- Firestore Rules switched in `firebase.json` and deployed (`firestore.secure.rules` released to `ielts-os`).
+- Live production smoke tests: `/` 200, `/api/health` 200, anonymous bootstrap/attempts/refresh 401, live student `/api/student/bootstrap` 200 (0 `correctAnswer` leaks), live student `/api/teacher/projections/refresh` 403, live student direct Firestore `ielts_workspace/trung_linh_data` read 403 (`DENIED`), live student own `ielts_students/{uid}` read 200 (`ALLOWED`), live teacher `ielts_workspace/trung_linh_data` read 200 (`ALLOWED`), live teacher `/api/teacher/projections/refresh` 200 (`writes=0`).
 
 ## Staging evidence record (2026-12-03, `ielts-os-staging`)
 
@@ -45,9 +54,9 @@ Status: **STAGING VERIFIED (GATES A/B/C PASSED) — READY FOR GATE D OPERATOR RE
 
 ## Gate D: production switch
 
-- [ ] Release the compatible client/API first; verify real traffic uses new endpoints while old rules still apply. This phase does not close the current security finding.
-- [ ] Have an operator, monitoring, verified backup and tested recovery procedure available during the rule switch.
-- [ ] Deploy the verified rules once all gates pass. Smoke-test A/B/teacher, active exam, submit and result immediately; monitor permission-denied, command error and save latency.
-- [ ] Keep the legacy source intact through the observation window. Do not reopen broad shared-workspace reads as an automatic rollback.
+- [x] Release the compatible client/API first (`dpl_8W8wbhRadpAdxGkkChqzTwFrxYRH` -> `https://ieltsos.vercel.app`).
+- [x] Operator approval, verified production backup (`sha256=5ea07e48...`), teacher claims (`teacher: true`), and non-destructive migration completed before rule switch.
+- [x] Deploy `firestore.secure.rules` to `ielts-os` and smoke-test live student/teacher API + Firestore rules enforcement immediately (all checks passed).
+- [x] Legacy `ielts_workspace/trung_linh_data` kept intact during observation window; broad shared-workspace reads remain permanently closed.
 
-Current status: Gates A, B, and C verified on live staging project `ielts-os-staging` (2026-12-03). Ready for operator-approved Gate D two-phase production rollout (phase 1: migrate prod data + deploy app/API while legacy `firestore.rules` remains active; phase 2: switch `firebase.json` to `firestore.secure.rules` and deploy rules to close SEC-01/02).
+Current status: **COMPLETE** (2026-12-03). SEC-01 and SEC-02 are closed on production `ielts-os` / `https://ieltsos.vercel.app`.

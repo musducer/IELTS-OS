@@ -8,6 +8,17 @@
 
 `api/student_projection_refresh.py` có hàm Admin refresh theo transaction giới hạn 400 writes/8 MB, xác minh teacher custom claim và Auth email→UID, thay exam content cũ bằng tombstone, cập nhật các field nội dung và profile do giáo viên quản lý. Nó giữ nguyên coins/inventory, results, receipts, Quest progress và package attempt counts trên root đã tồn tại; không sửa drafts/cards. Projection core bổ sung `ielts_private_packages/{id}` và `packageAttemptCounts` khởi tạo từ các `realExamAttemptId` riêng biệt; thiếu attempt ID thì dừng. Focused tests: `test_security_migration.py` 20/20, `test_student_projection_refresh.py` 2/2. Chưa nối route/trigger, chưa thử Firestore Admin transaction/Emulator/staging, chưa ghi cloud hoặc deploy. Khi nối phải lấy `teacher_uid` từ ID token đã xác minh và đóng băng Auth mapping trong maintenance window vì Auth và Firestore không chung transaction.
 
+## Production UID Security Rollout Complete — 2026-12-03 (SEC-01 & SEC-02 CLOSED)
+
+- **Backup & Migration (`ielts-os`)**: Đã sao lưu production Firestore ngoài Git (`12.2 MB`, `sha256=5ea07e48...`), gắn custom claim `teacher: true` cho 2 tài khoản giáo viên `@ielts.os`, ánh xạ 3/3 học viên (`missing_auth=0`), chạy `refresh_student_projections` (`first_writes=4`, `second_writes=0`, giữ nguyên `ielts_workspace/trung_linh_data`), và migrate 2 `writingDrafts` sang UID subcollections.
+- **Đồng bộ 2 chiều Teacher↔Student (real-time Live Arena + submissions + Writing grades)**:
+  - `arena_heartbeat`/`arena_stop` ghi cả `ielts_students/{uid}.liveSessions` và mirror `ielts_workspace/live_arena` qua Admin SDK nên tab Live Arena của giáo viên cập nhật real-time như cũ.
+  - `submit_attempt`, `complete_quest_node`, và `student_rewards._execute` mirror kết quả thi/Quest/coins/inventory vào `ielts_workspace/trung_linh_data` trong cùng transaction; `student_projection_refresh` đồng bộ ngược `history`, điểm Writing đã publish, `teacherFeedback`, `revokedPermanents`, và xử lý an toàn đề container-only (`active=False`) của Quest & Real Exam Package + bỏ qua bản ghi lưu trữ của học viên cũ đã xóa.
+- **Production Deploy & Rules Switch**:
+  - Merge `security/uid-boundary` vào `main`, deploy `vercel --prod` (`dpl_8W8wbhRadpAdxGkkChqzTwFrxYRH` -> `https://ieltsos.vercel.app`, `READY`).
+  - Đổi `firebase.json` sang `firestore.secure.rules` và `firebase deploy --only firestore:rules --project ielts-os` thành công.
+  - Smoke test production live: `/` 200, `/api/health` 200, anonymous 401, student bootstrap 200 (0 `correctAnswer` leaks), student direct `ielts_workspace/trung_linh_data` 403 (`DENIED`), student own root 200 (`ALLOWED`), teacher workspace 200 (`ALLOWED`), teacher `/api/teacher/projections/refresh` 200 (`writes=0`).
+
 ## Student API & UI cutover checkpoint — 2026-11-30 (local complete, staging gated)
 
 Nhánh `security/uid-boundary` đã hoàn thiện toàn bộ cắt chuyển code cục bộ (backend + frontend + tests):
