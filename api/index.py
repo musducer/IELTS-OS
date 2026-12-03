@@ -9007,6 +9007,7 @@ async def teacher_refresh_projections(request: Request):
             _firebase_admin_firestore_client(),
             _firebase_admin_auth_client(),
             identity["uid"],
+            include_exam_copies=False,
         )
     except student_projection_refresh.ProjectionRefreshError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

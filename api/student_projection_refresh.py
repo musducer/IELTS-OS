@@ -82,7 +82,87 @@ def _stream_documents(collection, transaction):
             for snapshot in collection.stream(transaction=transaction)}
 
 
-def refresh_student_projections(database, auth_client, teacher_uid, *, max_writes=400):
+def _sanitize_live_snapshot(workspace, quizzes):
+    """Filter out archived records of previously deleted students so live refreshes stay resilient."""
+    students = workspace.get('students') if isinstance(workspace.get('students'), list) else []
+    active_sids = {str(s.get('id') or '') for s in students if isinstance(s, dict) and s.get('id')}
+
+    clean_quizzes = []
+    for q in quizzes:
+        if not isinstance(q, dict):
+            continue
+        if q.get('audience') == 'SPECIFIC':
+            targets = [t for t in (q.get('targetStudentIds') or []) if str(t) in active_sids]
+            if not targets:
+                continue
+            q = {**q, 'targetStudentIds': targets}
+        clean_quizzes.append(q)
+
+    active_qids = {str(q.get('id') or '') for q in clean_quizzes}
+    clean_assignments = []
+    for a in (workspace.get('topicAssignments') or []):
+        if not isinstance(a, dict) or not a.get('id'):
+            continue
+        if a.get('audience') == 'SPECIFIC':
+            targets = [t for t in (a.get('targetStudentIds') or []) if str(t) in active_sids]
+            if not targets:
+                continue
+            a = {**a, 'targetStudentIds': targets}
+        if any(not isinstance(n, dict) or str(n.get('testId') or '') not in active_qids for n in (a.get('nodes') or [])):
+            continue
+        clean_assignments.append(a)
+    active_aids = {str(a['id']) for a in clean_assignments}
+
+    clean_packages = []
+    for p in (workspace.get('realExamPackages') or []):
+        if not isinstance(p, dict) or not p.get('id'):
+            continue
+        if p.get('audience') == 'SPECIFIC':
+            targets = [t for t in (p.get('targetStudentIds') or []) if str(t) in active_sids]
+            if not targets:
+                continue
+            p = {**p, 'targetStudentIds': targets}
+        if any(str(qid) not in active_qids for qid in (p.get('quizIds') or [])):
+            continue
+        clean_packages.append(p)
+    active_pids = {str(p['id']) for p in clean_packages}
+
+    clean_results = []
+    for r in (workspace.get('quizResults') or []):
+        if not isinstance(r, dict) or str(r.get('studentId') or '') not in active_sids:
+            continue
+        pkg_id = r.get('realExamPackageId')
+        if pkg_id and (str(pkg_id) not in active_pids or not str(r.get('realExamAttemptId') or '').strip()):
+            r = {k: v for k, v in r.items() if k != 'realExamPackageId'}
+        clean_results.append(r)
+
+    clean_links = []
+    for l in (workspace.get('sharedLinks') or []):
+        if not isinstance(l, dict):
+            continue
+        aud = l.get('audience')
+        if aud not in ('TEACHERS', 'ALL_STUDENTS', 'SPECIFIC_STUDENT'):
+            continue
+        if aud == 'SPECIFIC_STUDENT' and str(l.get('targetStudentId') or '') not in active_sids:
+            continue
+        clean_links.append(l)
+
+    clean_ws = {
+        **workspace,
+        'history': [r for r in (workspace.get('history') or []) if isinstance(r, dict) and str(r.get('studentId') or '') in active_sids],
+        'quizResults': clean_results,
+        'schedules': [r for r in (workspace.get('schedules') or []) if isinstance(r, dict) and str(r.get('studentId') or '') in active_sids],
+        'topicAssignments': clean_assignments,
+        'questProgress': [r for r in (workspace.get('questProgress') or []) if isinstance(r, dict)
+                          and str(r.get('studentId') or '') in active_sids
+                          and str(r.get('topicAssignmentId') or '') in active_aids],
+        'realExamPackages': clean_packages,
+        'sharedLinks': clean_links,
+    }
+    return clean_ws, clean_quizzes
+
+
+def refresh_student_projections(database, auth_client, teacher_uid, *, max_writes=400, include_exam_copies=True):
     """Refresh one consistent Firestore snapshot in a bounded Admin transaction.
 
     Existing roots receive only teacher-owned content fields. Profile, results,
@@ -126,11 +206,14 @@ def refresh_student_projections(database, auth_client, teacher_uid, *, max_write
             raise ProjectionRefreshError('Quiz catalog snapshot incomplete')
         roots = list(database.collection('ielts_students').stream(transaction=transaction))
         existing = {snapshot.reference.path: snapshot.to_dict() or {} for snapshot in roots}
-        for root in roots:
-            existing.update(_stream_documents(database.document(root.reference.path).collection('exam_content'), transaction))
-        existing.update(_stream_documents(database.collection('ielts_private_exams'), transaction))
+        write_exam_copies = bool(include_exam_copies) and len(quizzes) <= 20
+        if write_exam_copies:
+            for root in roots:
+                existing.update(_stream_documents(database.document(root.reference.path).collection('exam_content'), transaction))
+            existing.update(_stream_documents(database.collection('ielts_private_exams'), transaction))
         existing.update(_stream_documents(database.collection('ielts_private_packages'), transaction))
-        payload = {'workspace': initial_workspace, 'users': users, 'quizzes': quizzes}
+        clean_ws, clean_quizzes = _sanitize_live_snapshot(initial_workspace, quizzes)
+        payload = {'workspace': clean_ws, 'users': users, 'quizzes': clean_quizzes}
         refresh = build_refresh_plan(payload, existing)
 
         operations = []
@@ -174,9 +257,9 @@ def refresh_student_projections(database, auth_client, teacher_uid, *, max_write
                         content['profile'] = merged_profile
                     if content:
                         operations.append(('update', path, content))
-            elif len(parts) == 4 and parts[0] == 'ielts_students' and parts[2] == 'exam_content':
+            elif write_exam_copies and len(parts) == 4 and parts[0] == 'ielts_students' and parts[2] == 'exam_content':
                 operations.append(('set', path, value))
-            elif len(parts) == 2 and parts[0] in ('ielts_private_exams', 'ielts_private_packages'):
+            elif len(parts) == 2 and (parts[0] == 'ielts_private_packages' or (write_exam_copies and parts[0] == 'ielts_private_exams')):
                 operations.append(('set', path, value))
         if len(operations) > min(max_writes, 400):
             raise ProjectionRefreshError('Refresh exceeds atomic write limit')

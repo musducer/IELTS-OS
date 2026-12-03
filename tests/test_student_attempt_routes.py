@@ -72,7 +72,7 @@ class StudentAttemptRouteTests(unittest.TestCase):
             with TestClient(index.app) as client:
                 resp = client.post('/api/teacher/projections/refresh', json={}, headers={'Authorization': 'Bearer synthetic'})
         self.assertEqual(resp.status_code, 200, resp.text)
-        refresh.assert_called_once_with(database, auth_client, 'teacher-1')
+        refresh.assert_called_once_with(database, auth_client, 'teacher-1', include_exam_copies=False)
 
 
 if __name__ == '__main__': unittest.main()
