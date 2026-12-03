@@ -49,13 +49,14 @@ except ImportError:  # Vercel loads api/index.py with api/ on sys.path.
 
 try:
     from api.student_read_model import StudentViewNotReady, invalidate_quiz_catalog_cache, student_bootstrap
-    from api import student_commands, student_rewards, student_quest, student_projection_refresh
+    from api import student_commands, student_rewards, student_quest, student_projection_refresh, review_guard
 except ImportError:  # Vercel can import a Python function with api/ on sys.path.
     from student_read_model import StudentViewNotReady, invalidate_quiz_catalog_cache, student_bootstrap
     import student_commands
     import student_rewards
     import student_quest
     import student_projection_refresh
+    import review_guard
 
 try:
     import firebase_admin
@@ -6325,10 +6326,20 @@ async def review_copilot(payload: Dict[str, Any] = Body(...), request: Request =
         ]
         raw_messages.append({"role": "user", "content": payload.get("userMessage", "")})
 
+    latest_user_message = ""
+    for msg in reversed(raw_messages):
+        if msg.get("role") in ("user", "student"):
+            latest_user_message = str(msg.get("content") or msg.get("text") or "").strip()
+            if latest_user_message:
+                break
+    if latest_user_message and review_guard.is_off_topic_review_message(latest_user_message, passage_or_transcript):
+        return {"success": True, "reply": review_guard.REVIEW_OFF_TOPIC_REFUSAL, "offTopicBlocked": True}
+
     has_active_q = bool(active_question and (active_question.get("text") or active_question.get("question") or active_question.get("id")))
 
     if has_active_q:
         sys_prompt = (
+            review_guard.REVIEW_SCOPE_GUARDRAIL_EN +
             "You are an elite, warm, highly encouraging and intellectually sharp IELTS 8.5+ Personal Master Tutor. "
             f"You are working 1-on-1 with a student reviewing their '{quiz_title}' ({quiz_type}) exam, focusing on a specific question.\n\n"
             "STRICT PEDAGOGICAL RULES:\n"
@@ -6352,6 +6363,7 @@ async def review_copilot(payload: Dict[str, Any] = Body(...), request: Request =
         )
     else:
         sys_prompt = (
+            review_guard.REVIEW_SCOPE_GUARDRAIL_EN +
             "You are an elite, warm, highly encouraging and intellectually sharp IELTS 8.5+ Personal Master Tutor. "
             f"You are conversing freely with a student reviewing their entire '{quiz_title}' ({quiz_type}) exam performance.\n\n"
             "STRICT PEDAGOGICAL RULES:\n"
@@ -6404,7 +6416,8 @@ async def review_copilot(payload: Dict[str, Any] = Body(...), request: Request =
         )
         return {"success": False, "reply": fallback, "error": err}
 
-    return {"success": True, "reply": reply_text.strip()}
+    safe_reply, blocked = review_guard.sanitize_review_ai_reply(reply_text)
+    return {"success": True, "reply": safe_reply, **({"offTopicBlocked": True} if blocked else {})}
 
 
 @app.post("/api/ai_review_chat")
@@ -6422,7 +6435,11 @@ async def ai_review_chat(payload: Dict[str, Any] = Body(...), request: Request =
     if not message:
         return {"success": False, "error": "Empty message"}
 
+    if review_guard.is_off_topic_review_message(message, source_text):
+        return {"success": True, "reply": review_guard.REVIEW_OFF_TOPIC_REFUSAL, "offTopicBlocked": True}
+
     sys_prompt = (
+        review_guard.REVIEW_SCOPE_GUARDRAIL_VI +
         "Bạn là Trợ lý AI học thuật chuyên sâu luyện thi IELTS 8.5+.\n"
         f"Bạn đang hỗ trợ học viên sửa bài thi '{quiz_title}' ({quiz_type}).\n\n"
         "QUY TẮC BẮT BUỘC:\n"
@@ -6467,7 +6484,8 @@ async def ai_review_chat(payload: Dict[str, Any] = Body(...), request: Request =
         )
         return {"success": False, "reply": fallback, "error": err}
 
-    return {"success": True, "reply": reply_text.strip()}
+    safe_reply, blocked = review_guard.sanitize_review_ai_reply(reply_text)
+    return {"success": True, "reply": safe_reply, **({"offTopicBlocked": True} if blocked else {})}
 
 
 @app.post("/api/writing_sandbox_coach")

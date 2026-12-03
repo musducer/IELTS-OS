@@ -17081,7 +17081,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                           className="rv-ai-assistant-btn"
                           onClick={() => {
                               if (!copilotOpen && copilotMessages.length === 0) {
-                                  setCopilotMessages([{ role: "copilot", text: "Chào bạn, bạn cần hỗ trợ gì?" }]);
+                                  setCopilotMessages([{ role: "copilot", text: "Chào bạn, mình là Trợ lý IELTS Review. Bạn muốn giải thích câu hỏi, dẫn chứng hay từ vựng nào trong bài thi này?" }]);
                               }
                               setCopilotOpen(!copilotOpen);
                           }}
@@ -18671,7 +18671,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                               background: "#FAF7F2",
                           }}
                       >
-                          {(copilotMessages.length > 0 ? copilotMessages : [{ role: "copilot" as const, text: "Chào bạn, bạn cần hỗ trợ gì?" }]).map((msg: any, mIdx) => {
+                          {(copilotMessages.length > 0 ? copilotMessages : [{ role: "copilot" as const, text: "Chào bạn, mình là Trợ lý IELTS Review. Bạn muốn giải thích câu hỏi, dẫn chứng hay từ vựng nào trong bài thi này?" }]).map((msg: any, mIdx) => {
                               const isUser = msg.role === "user";
                               const isError = Boolean(msg.error);
                               return (
