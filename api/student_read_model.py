@@ -72,21 +72,36 @@ def student_bootstrap(database, uid):
             or any(str(item.get('studentId') or '') != student_id
                    for key in ('schedules', 'questProgress', 'liveSessions') for item in row.get(key, []))):
         raise StudentViewNotReady('Student data ownership is invalid')
+    quest_quiz_ids = {
+        str(node.get('testId') or '')
+        for assignment in (row.get('topicAssignments') or []) if isinstance(assignment, dict)
+        for node in (assignment.get('nodes') or []) if isinstance(node, dict) and node.get('testId')
+    }
+    package_quiz_ids = {
+        str(qid)
+        for pkg in (row.get('realExamPackages') or []) if isinstance(pkg, dict) and pkg.get('active') is True
+        for qid in (pkg.get('quizIds') or []) if qid
+    }
     exams = []
     for exam_snapshot in database.document('ielts_workspace/trung_linh_data').collection('quizzes').stream():
         live = exam_snapshot.to_dict() or {}
         exam_id = live.get('id')
         if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
             continue
-        if live.get('active') is not True:
+        is_standalone_active = live.get('active') is True
+        in_quest = exam_id in quest_quiz_ids
+        in_package = exam_id in package_quiz_ids
+        if not is_standalone_active and not in_quest and not in_package:
             continue
-        audience = live.get('audience', 'ALL')
-        targets = live.get('targetStudentIds', [])
-        if (audience not in ('ALL', 'SPECIFIC') or
-                (audience == 'SPECIFIC' and
-                 (not isinstance(targets, list) or student_id not in targets))):
-            continue
-        if live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd'):
+        if is_standalone_active:
+            audience = live.get('audience', 'ALL')
+            targets = live.get('targetStudentIds', [])
+            if (audience not in ('ALL', 'SPECIFIC') or
+                    (audience == 'SPECIFIC' and
+                     (not isinstance(targets, list) or student_id not in targets))):
+                if not in_quest and not in_package:
+                    continue
+        if (not is_standalone_active and in_package and not in_quest) or live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd'):
             exams.append({**{key: deepcopy(value) for key, value in live.items()
                              if key in PUBLIC_EXAM_METADATA_FIELDS}, 'contentLocked': True})
         else:

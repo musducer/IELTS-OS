@@ -104,20 +104,22 @@ def _is_writing_exam(exam):
 
 
 def _entitled_exam(database, uid, exam_id, transaction, student_id=None, passcode=None,
-                   starting=False, bypass_schedule_passcode=False):
+                   starting=False, bypass_schedule_passcode=False, allow_container_inactive=False):
     # Live teacher content is the authority for publication, policy, and scoring.
     # A per-UID exam projection may lag a new publish or a withdrawal.
     private = _read(database.document(f'ielts_workspace/trung_linh_data/quizzes/{exam_id}'), transaction)
     if (not isinstance(private, dict) or private.get('id') != exam_id or
-            private.get('active') is not True or not isinstance(private.get('questions'), list)):
+            (private.get('active') is not True and not allow_container_inactive) or
+            not isinstance(private.get('questions'), list)):
         raise StudentCommandError(409, "Exam is not ready")
-    audience = private.get('audience', 'ALL')
-    if audience not in ('ALL', 'SPECIFIC'):
-        raise StudentCommandError(409, "Exam audience is invalid")
-    if audience == 'SPECIFIC':
-        targets = private.get('targetStudentIds')
-        if not isinstance(targets, list) or student_id not in targets:
-            raise StudentCommandError(403, "Exam is unavailable")
+    if not allow_container_inactive:
+        audience = private.get('audience', 'ALL')
+        if audience not in ('ALL', 'SPECIFIC'):
+            raise StudentCommandError(409, "Exam audience is invalid")
+        if audience == 'SPECIFIC':
+            targets = private.get('targetStudentIds')
+            if not isinstance(targets, list) or student_id not in targets:
+                raise StudentCommandError(403, "Exam is unavailable")
     if starting and not bypass_schedule_passcode:
         now = int(time.time() * 1000)
         if private.get('scheduledStart') and now < _scheduled_ms(private['scheduledStart']):
@@ -156,7 +158,7 @@ def read_exam_content(database, verified_uid, payload):
         bypass = True
     exam = _entitled_exam(database, uid, exam_id, None,
                           student_id=root['profile']['id'], passcode=payload.get('passcode'),
-                          starting=True, bypass_schedule_passcode=bypass)
+                          starting=True, bypass_schedule_passcode=bypass, allow_container_inactive=bypass)
     try:
         from api.student_read_model import public_exam
     except ImportError:
@@ -208,7 +210,8 @@ def start_attempt(database, verified_uid, payload, run_transaction):
             }
         exam = _entitled_exam(database, uid, exam_id, transaction,
                               student_id=root['profile']['id'], passcode=payload.get('passcode'),
-                              starting=True, bypass_schedule_passcode=bool(package_context))
+                              starting=True, bypass_schedule_passcode=bool(package_context),
+                              allow_container_inactive=bool(package_context))
         counts = deepcopy(root.get('attemptCounts') or {})
         if not isinstance(counts, dict):
             raise StudentCommandError(409, "Student attempt state is invalid")
@@ -266,7 +269,8 @@ def autosave_attempt(database, verified_uid, payload, run_transaction):
         if attempt.get('revision') != revision:
             raise StudentCommandError(409, "Stale attempt revision")
         _entitled_exam(database, uid, attempt['examId'], transaction,
-                       student_id=root['profile']['id'])
+                       student_id=root['profile']['id'],
+                       allow_container_inactive=bool(attempt.get('questAssignmentId') or attempt.get('realExamPackageId')))
         receipt = {'attemptId': attempt_id, 'revision': revision + 1,
                    'status': 'in_progress'}
         transaction.update(attempt_ref, {'answers': answers, 'revision': revision + 1,
@@ -575,7 +579,8 @@ def submit_attempt(database, verified_uid, payload, run_transaction):
         if attempt.get('status') != 'in_progress' or attempt.get('revision') != revision:
             raise StudentCommandError(409, "Stale attempt revision")
         exam = _entitled_exam(database, uid, attempt['examId'], transaction,
-                              student_id=root['profile']['id'])
+                              student_id=root['profile']['id'],
+                              allow_container_inactive=bool(attempt.get('questAssignmentId') or attempt.get('realExamPackageId')))
         quest_ids = attempt.get('questQuestionIds')
         if quest_ids is not None:
             questions = exam['questions']
@@ -737,7 +742,7 @@ def review_attempt(database, verified_uid, payload):
 
     private = _read(database.document(f'ielts_workspace/trung_linh_data/quizzes/{exam_id}'))
     if (not isinstance(private, dict) or private.get('id') != exam_id or
-            private.get('active') is not True or not isinstance(private.get('questions'), list)):
+            (private.get('active') is not True and not is_quest) or not isinstance(private.get('questions'), list)):
         raise StudentCommandError(409, "Review is unavailable")
     if private.get('answerReleasePolicy') in ('LOCKED', 'DISABLED'):
         raise StudentCommandError(403, "Review is unavailable")

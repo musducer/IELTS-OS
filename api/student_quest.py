@@ -83,7 +83,7 @@ def start_package_attempt(database, verified_uid, payload, run_transaction):
         for exam_id in private['quizIds']:
             if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
                 raise QuestCommandError(409, 'Package policy is invalid')
-            _entitled_exam(database, uid, exam_id, transaction, student_id=student_id)
+            _entitled_exam(database, uid, exam_id, transaction, student_id=student_id, allow_container_inactive=True)
         counts = deepcopy(root.get('packageAttemptCounts'))
         if not isinstance(counts, dict):
             raise QuestCommandError(409, 'Package attempt migration is not ready')
@@ -123,7 +123,8 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
                 attempt.get('attemptId') != attempt_id or attempt.get('status') != 'in_progress'):
             raise QuestCommandError(403, 'Active attempt is unavailable')
         exam = _entitled_exam(database, uid, attempt['examId'], transaction,
-                              student_id=root['profile']['id'])
+                              student_id=root['profile']['id'],
+                              allow_container_inactive=bool(attempt.get('questAssignmentId') or attempt.get('realExamPackageId')))
         answers = attempt.get('answers')
         if not isinstance(answers, dict):
             raise QuestCommandError(409, 'Attempt answers are invalid')
@@ -328,7 +329,7 @@ def start_quest_node(database, verified_uid, payload, run_transaction):
         if not isinstance(exam_id, str) or not exam_id or '/' in exam_id:
             raise QuestCommandError(409, 'Quest exam is invalid')
         exam = _entitled_exam(database, uid, exam_id, transaction,
-                              student_id=root['profile']['id'])
+                              student_id=root['profile']['id'], allow_container_inactive=True)
         questions = exam['questions']
         count = node.get('questionCount')
         if type(count) is not int or count < 1 or count > len(questions):

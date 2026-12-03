@@ -159,6 +159,17 @@ def _sanitize_live_snapshot(workspace, quizzes):
         'realExamPackages': clean_packages,
         'sharedLinks': clean_links,
     }
+    # Quest nodes and Real Exam Packages legitimately reference container-only quizzes (active=False in Exam Room).
+    container_qids = (
+        {str(n.get('testId') or '') for a in clean_assignments for n in (a.get('nodes') or []) if isinstance(n, dict) and n.get('testId')}
+        | {str(qid) for p in clean_packages for qid in (p.get('quizIds') or []) if qid}
+    )
+    if container_qids:
+        clean_quizzes = [
+            {**q, 'active': True, 'audience': 'ALL', 'targetStudentIds': []}
+            if str(q.get('id') or '') in container_qids else q
+            for q in clean_quizzes
+        ]
     return clean_ws, clean_quizzes
 
 
