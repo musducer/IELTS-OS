@@ -91,3 +91,32 @@ class ProjectionRefreshTests(unittest.TestCase):
         auth.teacher = True; auth.users['b@example.test'] = 'uid-a'
         with self.assertRaises(ValueError): refresh_student_projections(db, auth, 'teacher-uid')
         self.assertEqual(db.docs, before)
+
+    def test_google_firestore_transaction_uses_begin_private_commit_and_rollback(self):
+        events = []
+        db, auth = fixture()
+
+        class StrictSdkTransaction(Transaction):
+            def __init__(self, target):
+                super().__init__(target)
+                self._id = None
+            def _begin(self):
+                self._id = b'tx-1'
+                events.append('begin')
+            def _commit(self):
+                assert self._id is not None
+                events.append('_commit')
+                self._id = None
+                self.db.docs = self.pending
+            def _rollback(self):
+                events.append('_rollback')
+                self._id = None
+            def commit(self):
+                raise AssertionError('WriteBatch.commit() must not be called on an active Firestore Transaction')
+
+        db.transaction = lambda: StrictSdkTransaction(db)
+        first = refresh_student_projections(db, auth, 'teacher-uid')
+        second = refresh_student_projections(db, auth, 'teacher-uid')
+        self.assertGreater(first['writes'], 0)
+        self.assertEqual(second['writes'], 0)
+        self.assertEqual(events, ['begin', '_commit', 'begin', '_rollback'])

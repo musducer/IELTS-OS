@@ -22,7 +22,12 @@ Nhánh `security/uid-boundary` đã hoàn thiện toàn bộ cắt chuyển code
   - Mở đề khóa (`contentLocked`) qua `/api/student/exams/{id}/content`, autosave debounced tuần tự qua `PUT /api/student/attempts/{id}/draft`, nộp bài & Quest/Package/Live Arena/Review/Rewards/Gacha/Vocab Blitz qua API UID.
   - Giáo viên sau mỗi `syncData` thành công tự gọi debounced `POST /api/teacher/projections/refresh` ở nền.
 - **Kiểm thử local**: 88 Python tests pass, 4 Node security/offline/replay tests pass, `tsc -p tsconfig.app.json --noEmit --incremental false` pass, `vite build --configLoader runner` pass, `git diff --check` pass.
-- **Ranh giới chưa vượt (chờ staging)**: Chưa có Firebase staging project và chưa cài Java để chạy Rules Emulator; chưa chạy backup/restore drill và browser E2E staging. **Không deploy prod, không đổi `firebase.json` sang `firestore.secure.rules`, không merge vào `main` và không đóng SEC-01/02 cho tới khi vượt đủ Gate B/C/D.**
+- **Kiểm thử thực tế trên `ielts-os-staging` (2026-12-03)**:
+  - Phát hiện và sửa lỗi real-SDK transaction trong `api/student_projection_refresh.py` (`_begin()`, `_commit()` tránh self-deadlock của `WriteBatch.commit()`, và `_rollback()` khi 0 writes/lỗi; thêm regression test).
+  - **Gate A**: Plan/apply + live cloud refresh (`18 -> 0 writes`) + backup/restore drill (20 docs, `backup_sha == restored_sha`) **PASS**.
+  - **Gate B**: Deploy `firestore.secure.rules` lên `ielts-os-staging` (`ruleset 957f3382...`), kiểm chứng Client JS SDK thật (Anonymous, Student A, Unclaimed Teacher, Verified Teacher) **36/36 PASS**.
+  - **Gate C**: E2E toàn bộ luồng học viên & giáo viên với Firebase ID token thật **41/41 PASS** (58 HTTP calls, `p50=1261.6ms`, `p95=2234.0ms`).
+- **Trạng thái trước deploy (Gate D)**: Chưa deploy production, chưa đổi `firebase.json` sang `firestore.secure.rules`, chưa merge `main`; sẵn sàng cho operator phê duyệt rollout 2 nhịp.
 
 ## Student API checkpoint — 2026-11-30
 

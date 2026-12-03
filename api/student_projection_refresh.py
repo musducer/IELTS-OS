@@ -77,67 +77,82 @@ def refresh_student_projections(database, auth_client, teacher_uid, *, max_write
     users = _auth_mapping(auth_client, students)
 
     transaction = database.transaction()
-    current = workspace_ref.get(transaction=transaction)
-    if not current.exists or _digest(current.to_dict()) != _digest(initial_workspace):
-        raise ProjectionRefreshError('Workspace changed during Auth mapping')
-    catalog = list(workspace_ref.collection('quizzes').stream(transaction=transaction))
-    quizzes = []
-    for snapshot in catalog:
-        item = snapshot.to_dict()
-        if not isinstance(item, dict) or str(item.get('id') or '') != snapshot.id:
-            raise ProjectionRefreshError('Invalid quiz catalog document')
-        quizzes.append(item)
-    if not quizzes and initial_workspace.get('quizzes'):
-        raise ProjectionRefreshError('Quiz catalog snapshot incomplete')
-    roots = list(database.collection('ielts_students').stream(transaction=transaction))
-    existing = {snapshot.reference.path: snapshot.to_dict() or {} for snapshot in roots}
-    for root in roots:
-        existing.update(_stream_documents(database.document(root.reference.path).collection('exam_content'), transaction))
-    existing.update(_stream_documents(database.collection('ielts_private_exams'), transaction))
-    existing.update(_stream_documents(database.collection('ielts_private_packages'), transaction))
-    payload = {'workspace': initial_workspace, 'users': users, 'quizzes': quizzes}
-    refresh = build_refresh_plan(payload, existing)
+    if hasattr(transaction, '_begin') and not getattr(transaction, '_id', None):
+        transaction._begin()
+    try:
+        current = workspace_ref.get(transaction=transaction)
+        if not current.exists or _digest(current.to_dict()) != _digest(initial_workspace):
+            raise ProjectionRefreshError('Workspace changed during Auth mapping')
+        catalog = list(workspace_ref.collection('quizzes').stream(transaction=transaction))
+        quizzes = []
+        for snapshot in catalog:
+            item = snapshot.to_dict()
+            if not isinstance(item, dict) or str(item.get('id') or '') != snapshot.id:
+                raise ProjectionRefreshError('Invalid quiz catalog document')
+            quizzes.append(item)
+        if not quizzes and initial_workspace.get('quizzes'):
+            raise ProjectionRefreshError('Quiz catalog snapshot incomplete')
+        roots = list(database.collection('ielts_students').stream(transaction=transaction))
+        existing = {snapshot.reference.path: snapshot.to_dict() or {} for snapshot in roots}
+        for root in roots:
+            existing.update(_stream_documents(database.document(root.reference.path).collection('exam_content'), transaction))
+        existing.update(_stream_documents(database.collection('ielts_private_exams'), transaction))
+        existing.update(_stream_documents(database.collection('ielts_private_packages'), transaction))
+        payload = {'workspace': initial_workspace, 'users': users, 'quizzes': quizzes}
+        refresh = build_refresh_plan(payload, existing)
 
-    operations = []
-    for path, value in refresh['writes'].items():
-        parts = path.split('/')
-        if len(parts) == 2 and parts[0] == 'ielts_students':
-            old = existing.get(path)
-            if old is None:
+        operations = []
+        for path, value in refresh['writes'].items():
+            parts = path.split('/')
+            if len(parts) == 2 and parts[0] == 'ielts_students':
+                old = existing.get(path)
+                if old is None:
+                    operations.append(('set', path, value))
+                elif value.get('revoked') is True:
+                    operations.append(('update', path, {'schemaVersion': 0, 'revoked': True}))
+                else:
+                    old_profile, new_profile = old.get('profile'), value.get('profile')
+                    if (old.get('schemaVersion') != 1 or old.get('ownerUid') != parts[1]
+                            or not isinstance(old_profile, dict) or not isinstance(new_profile, dict)
+                            or old_profile.get('id') != new_profile.get('id')):
+                        raise ProjectionRefreshError('Existing student root is not safe to refresh')
+                    content = {key: value[key] for key in CONTENT_FIELDS if key in value and old.get(key) != value[key]}
+                    merged_profile = {**old_profile, **{key: new_profile[key] for key in TEACHER_PROFILE_FIELDS
+                                                        if key in new_profile}}
+                    if merged_profile != old_profile:
+                        content['profile'] = merged_profile
+                    if content:
+                        operations.append(('update', path, content))
+            elif len(parts) == 4 and parts[0] == 'ielts_students' and parts[2] == 'exam_content':
                 operations.append(('set', path, value))
-            elif value.get('revoked') is True:
-                operations.append(('update', path, {'schemaVersion': 0, 'revoked': True}))
+            elif len(parts) == 2 and parts[0] in ('ielts_private_exams', 'ielts_private_packages'):
+                operations.append(('set', path, value))
+        if len(operations) > min(max_writes, 400):
+            raise ProjectionRefreshError('Refresh exceeds atomic write limit')
+        if len(json.dumps(operations, ensure_ascii=False).encode()) > 8_000_000:
+            raise ProjectionRefreshError('Refresh exceeds atomic request size')
+        # Recheck Auth immediately before commit. Auth and Firestore do not share a
+        # transaction; operators must freeze Auth mapping for a rollout window.
+        if _auth_mapping(auth_client, students) != users:
+            raise ProjectionRefreshError('Auth mapping changed during refresh')
+        for kind, path, value in operations:
+            ref = database.document(path)
+            if kind == 'set': transaction.set(ref, value)
+            else: transaction.update(ref, value)
+        if operations:
+            if hasattr(transaction, '_commit') and getattr(transaction, '_id', None):
+                transaction._commit()
             else:
-                old_profile, new_profile = old.get('profile'), value.get('profile')
-                if (old.get('schemaVersion') != 1 or old.get('ownerUid') != parts[1]
-                        or not isinstance(old_profile, dict) or not isinstance(new_profile, dict)
-                        or old_profile.get('id') != new_profile.get('id')):
-                    raise ProjectionRefreshError('Existing student root is not safe to refresh')
-                content = {key: value[key] for key in CONTENT_FIELDS if key in value and old.get(key) != value[key]}
-                merged_profile = {**old_profile, **{key: new_profile[key] for key in TEACHER_PROFILE_FIELDS
-                                                    if key in new_profile}}
-                if merged_profile != old_profile:
-                    content['profile'] = merged_profile
-                if content:
-                    operations.append(('update', path, content))
-        elif len(parts) == 4 and parts[0] == 'ielts_students' and parts[2] == 'exam_content':
-            operations.append(('set', path, value))
-        elif len(parts) == 2 and parts[0] in ('ielts_private_exams', 'ielts_private_packages'):
-            operations.append(('set', path, value))
-    if len(operations) > min(max_writes, 400):
-        raise ProjectionRefreshError('Refresh exceeds atomic write limit')
-    if len(json.dumps(operations, ensure_ascii=False).encode()) > 8_000_000:
-        raise ProjectionRefreshError('Refresh exceeds atomic request size')
-    # Recheck Auth immediately before commit. Auth and Firestore do not share a
-    # transaction; operators must freeze Auth mapping for a rollout window.
-    if _auth_mapping(auth_client, students) != users:
-        raise ProjectionRefreshError('Auth mapping changed during refresh')
-    for kind, path, value in operations:
-        ref = database.document(path)
-        if kind == 'set': transaction.set(ref, value)
-        else: transaction.update(ref, value)
-    if operations:
-        transaction.commit()
+                transaction.commit()
+        elif hasattr(transaction, '_rollback') and getattr(transaction, '_id', None):
+            transaction._rollback()
+    except Exception:
+        if hasattr(transaction, '_rollback') and getattr(transaction, '_id', None):
+            try:
+                transaction._rollback()
+            except Exception:
+                pass
+        raise
     return {'sourceSha256': refresh['sourceSha256'], 'refreshSha256': refresh['refreshSha256'],
             'writes': len(operations), 'staleExamContentIds': refresh['staleExamContentIds'],
             'staleStudentIds': refresh['staleStudentIds']}

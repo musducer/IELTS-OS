@@ -6,9 +6,9 @@ Nhánh `security/uid-boundary` đã nối đầy đủ các route UID-scoped tro
 - **Đọc & đề thi**: `GET /api/student/bootstrap`, `POST /api/student/exams/{id}/content`, `POST /api/student/attempts/start`, `PUT /api/student/attempts/{id}/draft`, `POST /api/student/attempts/{id}/submit`, `GET /api/student/attempts/{id}/review`.
 - **Quest, Package & Live Arena**: `POST /api/student/quest/start`, `POST /api/student/quest/complete` (bao gồm chấm & cấp thưởng Quest phía server), `POST /api/student/packages/start`, `POST /api/student/arena/heartbeat`, `POST /api/student/arena/stop`.
 - **Rewards & Profile hẹp**: `POST /api/student/rewards/daily` (kèm streak 7 ngày), `/review`, `/purchase`, `/gacha`, `/equip` (toggle), `/use` (sinh mã `OS-XXXXXX` ghi sổ cái), `/vocabulary`, `/vocab-game` (cap 3/ngày), `/notifications/ack`, `/notifications/ack-all`, `POST /api/student/profile/ack-debt`, `/session`, `/error-dna`.
-- **Teacher Refresh**: `POST /api/teacher/projections/refresh` xác minh teacher claim & Auth mapping, làm mới trường giáo viên sở hữu mà không ghi đè balances/results/receipts/drafts/cards.
+- **Teacher Refresh**: `POST /api/teacher/projections/refresh` xác minh teacher claim & Auth mapping, dùng đúng vòng đời transaction thực (`_begin` / `_commit` / `_rollback`) làm mới trường giáo viên sở hữu mà không ghi đè balances/results/receipts/drafts/cards.
 - **Scoring & Review**: `_score` trong `api/student_commands.py` đã khớp `getQuizScoreSummary` / `isSingleQuestionCorrect` (bao gồm điểm từng phần `CHOICE_MULTIPLE`, `MATCHING`, `DRAG_DROP*`, `DRAG_DROP_HEADING`, `DIAGRAM_LABEL`, `WRITING`). `review_attempt` trả `publicExam`, `correctAnswers`, `explanations`, `transcript`, `sections` sau khi nộp bài thành công (chặn 403 nếu `answerReleasePolicy` là `LOCKED`/`DISABLED`, `hiddenFromStudent=True` hoặc Quest chưa đạt ngưỡng).
-- Chưa bật `firestore.secure.rules` và chưa có staging/Emulator acceptance; xem [security migration](docs/audit/SECURITY_MIGRATION.md).
+- Đã kiểm chứng Gate A/B/C trên `ielts-os-staging` (36/36 Client-SDK Rules, 41/41 live E2E, restore drill SHA-256); chưa bật `firestore.secure.rules` trên production; xem [release acceptance](docs/audit/STUDENT_ROLLOUT_ACCEPTANCE.md).
 
 ## Runtime hardening — 2026-11-28
 
