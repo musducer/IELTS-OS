@@ -1,5 +1,9 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Multiple-selection scoring-unit release — 2026-12-05
+
+Commit `351a8d5` sửa đề Reading có 38 question objects nhưng 40 IELTS scoring units do một `CHOICE_MULTIPLE` Choose THREE. Parser giữ nguyên một object, metadata/bootstrap, Exam Builder/import summary, passage ranges, navigation/progress, server score/Live Arena và Review dùng số đơn vị chấm. Quest `node.questionCount` vẫn là giới hạn số object để chọn subset; không đổi schema hoặc chạy Firestore migration. Kiểm thử local: 62 Python tests, Node regression, TypeScript app/node checks, Vite build, `git diff --check` đều qua. Đã fast-forward/push `main` và deploy Vercel production `dpl_895Vqj8KqAs4G4cvLgET1vaX1pXv` (`READY`, alias `https://ieltsos.vercel.app`); GET `/` và `/api/health` qua. Chưa kiểm thử thủ công bằng tài khoản học viên và đề thật trên production; smoke test không chứng minh toàn bộ hành trình thi.
+
 ## Offline UID migration preparation — 2026-11-29
 
 `api/security_projection.py` kiểm owner/audience và tạo per-UID projection cho exams, Quest, real exam packages, schedules, links, rewards, announcement và Live Arena; Writing draft dùng ID composite hiện hành. `tools/prepare_security_migration.py` là CLI wrapper. Core có `build_refresh_plan` thuần để tính replacement/tombstone diff từ snapshot và Auth mapping được xác minh bởi caller; chưa nối vào live write. `tools/apply_security_migration.py` kiểm digest nguồn/plan, marker staging, collision và tạo export offline mới có thể chạy lặp lại. Chưa ghi cloud, chưa restore staging, chưa đổi `firebase.json` hoặc active rules. Xem `docs/audit/SECURITY_MIGRATION.md` trước mọi rollout.
