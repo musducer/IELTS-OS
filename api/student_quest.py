@@ -12,6 +12,11 @@ import secrets
 import time
 
 try:
+    from api.question_counting import answered_scoring_unit_count, scoring_unit_count
+except ImportError:
+    from question_counting import answered_scoring_unit_count, scoring_unit_count
+
+try:
     from api.student_commands import StudentCommandError as QuestCommandError
     from api.student_commands import _entitled_exam, _identifier, _identity, _is_writing_exam, _read, _root, _scheduled_ms
 except ImportError:  # Vercel may import api modules from its function directory.
@@ -134,10 +139,17 @@ def arena_heartbeat(database, verified_uid, payload, run_transaction):
             answered = sum(1 for t in tasks if isinstance(t, dict) and str(answers.get(str(t.get('id') or '')) or '').strip())
         else:
             questions = [q for q in exam['questions'] if isinstance(q, dict) and str(q.get('type') or '').upper() != 'WRITING']
-            total = len(questions)
+            sections = exam.get('sections')
+            grouped = [[q for q in section.get('questions', []) if isinstance(q, dict) and str(q.get('type') or '').upper() != 'WRITING']
+                       for section in sections if isinstance(section, dict) and isinstance(section.get('questions'), list)] if isinstance(sections, list) else []
+            if grouped and [q.get('id') for group in grouped for q in group] == [q.get('id') for q in questions]:
+                total = sum(scoring_unit_count(group) for group in grouped)
+                answered = sum(answered_scoring_unit_count(group, answers) for group in grouped)
+            else:
+                total = scoring_unit_count(questions)
+                answered = answered_scoring_unit_count(questions, answers)
             if total < 1 or total > 200:
                 raise QuestCommandError(409, 'Live exam state is invalid')
-            answered = sum(1 for q in questions if answers.get(str(q.get('id'))) not in (None, '', []))
         student_id = root['profile']['id']
         student_email = str(root['profile'].get('email') or '').strip().lower()
         sessions = _own_sessions(root, student_id)

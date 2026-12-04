@@ -11,6 +11,10 @@ import hmac
 import json
 import re
 import time
+try:
+    from api.question_counting import choice_option_indexes, scoring_questions_with_section_boundaries
+except ImportError:
+    from question_counting import choice_option_indexes, scoring_questions_with_section_boundaries
 
 
 class StudentCommandError(Exception):
@@ -449,7 +453,7 @@ def _get_ielts_band(score, total=40, skill='Reading'):
 
 
 def _score(private, answers):
-    questions = private['questions']
+    questions = scoring_questions_with_section_boundaries(private)
     score = total = skipped = 0
     seen = set()
     index = 0
@@ -483,22 +487,8 @@ def _score(private, answers):
                 group.append(next_question)
                 index += 1
 
-            def indexes(value):
-                values = value if isinstance(value, list) else ([] if value in (None, '') else [value])
-                parsed = set()
-                for item in values:
-                    if isinstance(item, bool):
-                        continue
-                    try:
-                        number = int(item)
-                    except (TypeError, ValueError):
-                        continue
-                    if str(item).strip() == str(number) and number >= 0:
-                        parsed.add(number)
-                return parsed
-
-            expected_set = set().union(*(indexes(q['correctAnswer']) for q in group))
-            selected_set = set().union(*(indexes(answers.get(str(q['id']))) for q in group))
+            expected_set = set().union(*(choice_option_indexes(q['correctAnswer'], q.get('options')) for q in group))
+            selected_set = set().union(*(choice_option_indexes(answers.get(str(q['id'])), q.get('options')) for q in group))
             if not expected_set:
                 raise StudentCommandError(409, "Exam scoring is unavailable")
             points = max(1, len(expected_set))

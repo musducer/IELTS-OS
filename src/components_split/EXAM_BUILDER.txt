@@ -394,7 +394,7 @@
                             <div style={{padding: '20px 20px 14px', borderBottom: `1px solid ${EB.line}`}}>
                                 <div style={{...ebEyebrow, marginBottom: 9}}><Ico name="compass" size={13} />{t('eb_nav_title')}</div>
                                 <div style={{fontFamily: EB.fDisplay, fontSize: 17, fontWeight: 600, color: EB.ink, lineHeight: 1.25, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>{editingQuiz.title || t('eb_quiz_fallback')}</div>
-                                <div style={{fontSize: 12, color: EB.sub, marginTop: 6, fontWeight: 500}}>{editingQuiz.type} <span style={{opacity: .5}}>·</span> <span style={{fontFamily: EB.fMono}}>{(editingQuiz.questions || []).length}</span> {t('eb_questions_unit')}</div>
+                                <div style={{fontSize: 12, color: EB.sub, marginTop: 6, fontWeight: 500}}>{editingQuiz.type} <span style={{opacity: .5}}>·</span> <span style={{fontFamily: EB.fMono}}>{getQuizPointTotal(editingQuiz)}</span> {t('eb_questions_unit')}</div>
                             </div>
                             <div style={{flex: 1, overflowY: 'auto', padding: '10px 8px'}}>
                                 {builderGroups.length === 0 && <div style={{fontSize: 12, color: EB.sub, fontStyle: 'italic', padding: 16, textAlign: 'center'}}>{t('eb_no_questions')}</div>}
@@ -560,7 +560,7 @@
                                 </div>
                             </div>
 
-                            <div style={{...ebEyebrow, marginBottom: 22, paddingBottom: 14, borderBottom: `1px solid ${EB.line}`, width: '100%', justifyContent: 'flex-start', display: isWritingQuiz(editingQuiz) ? 'none' : undefined}}><Ico name="clipboard" size={13} />{t('eb_question_list')} <span style={{fontFamily: EB.fMono, color: EB.accent, marginLeft: 2}}>({(editingQuiz.questions || []).length})</span></div>
+                            <div style={{...ebEyebrow, marginBottom: 22, paddingBottom: 14, borderBottom: `1px solid ${EB.line}`, width: '100%', justifyContent: 'flex-start', display: isWritingQuiz(editingQuiz) ? 'none' : undefined}}><Ico name="clipboard" size={13} />{t('eb_question_list')} <span style={{fontFamily: EB.fMono, color: EB.accent, marginLeft: 2}}>({getQuizPointTotal(editingQuiz)})</span></div>
 
                             <div style={{display: isWritingQuiz(editingQuiz) ? 'none' : 'grid', gap: 0}}>
                                 {builderGroups.map((grp: any) => {
@@ -1584,7 +1584,7 @@
                                         {examDocxBatch.map(item => {
                                             const parsedQuiz = item.quiz;
                                             const isWriting = isWritingQuiz(parsedQuiz);
-                                            const questionCount = isWriting ? normalizeWritingTasks(parsedQuiz).length : (parsedQuiz?.questions || []).length;
+                                            const questionCount = isWriting ? normalizeWritingTasks(parsedQuiz).length : getQuizPointTotal(parsedQuiz);
                                             const unit = isWriting ? tx('phần Writing', 'Writing tasks') : tx('câu hỏi', 'questions');
                                             const color = item.status === 'ready' ? C.succ : item.status === 'error' ? C.err : EB.sub;
                                             const label = item.status === 'ready' ? tx('Sẵn sàng', 'Ready') : item.status === 'error' ? tx('Lỗi parse', 'Parse error') : tx('Đang phân tích', 'Analyzing');

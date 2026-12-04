@@ -709,7 +709,8 @@
               if (grp?.isChoiceMultiple && grp.questions && grp.questions.length > 1) {
                   grp.questions.forEach((gq: any) => handledIds.add(gq.id));
                   const firstNum = rvQuestionNumber(grp.questions[0]);
-                  const lastNum = rvQuestionNumber(grp.questions[grp.questions.length - 1]);
+                  const lastQuestion = grp.questions[grp.questions.length - 1];
+                  const lastNum = rvQuestionNumber(lastQuestion) + getQuestionPointCount(lastQuestion) - 1;
                   list.push({
                       key: q.id,
                       targetQ: grp.questions[0],
@@ -730,7 +731,8 @@
                   if (shared.length > 1) {
                       shared.forEach((sq: any) => handledIds.add(sq.id));
                       const firstNum = rvQuestionNumber(shared[0]);
-                      const lastNum = rvQuestionNumber(shared[shared.length - 1]);
+                      const lastQuestion = shared[shared.length - 1];
+                      const lastNum = rvQuestionNumber(lastQuestion) + getQuestionPointCount(lastQuestion) - 1;
                       list.push({
                           key: q.id,
                           targetQ: shared[0],
@@ -747,7 +749,7 @@
               list.push({
                   key: q.id,
                   targetQ: q,
-                  label: String(qNum),
+                  label: getQuestionPointCount(q) > 1 ? `${qNum}-${qNum + getQuestionPointCount(q) - 1}` : String(qNum),
                   qNum,
                   qIds: [q.id],
                   isMerged: false,
@@ -757,16 +759,9 @@
       };
 
       // Counts across entire exam
-      let rvCorrectTotal = 0;
-      let rvWrongTotal = 0;
-      let rvSkippedTotal = 0;
-      rvAllQuestions.forEach((q: any) => {
-          const st = rvQuestionStatus(q);
-          const pts = getQuestionPointCount(q) || 1;
-          if (st === "correct") rvCorrectTotal += pts;
-          else if (st === "skipped") rvSkippedTotal += pts;
-          else rvWrongTotal += pts;
-      });
+      const rvCorrectTotal = rvScoreSummary.score;
+      const rvWrongTotal = rvScoreSummary.incorrect;
+      const rvSkippedTotal = rvScoreSummary.skipped;
       const rvTotalCount = rvScoreSummary.total || rvAllQuestions.length || 1;
       const rvLiveBand = rvIsIntegrated
           ? ((rvScoreSummary.score / Math.max(1, rvTotalCount)) * 10).toFixed(1)
@@ -4240,9 +4235,11 @@
 
                                         const isMultiGroup = Boolean(rvGroup?.isChoiceMultiple || q.type === "CHOICE_MULTIPLE");
                                         const multiOutcome = isMultiGroup ? (rvGroup?.multiple || getChoiceMultipleOutcome(rvGroup ? rvGroup.questions : [q], rvSubmittedAnswers)) : null;
-                                        const multiQNumLabel = (rvGroup && rvGroup.questions.length > 1)
-                                            ? `${rvQuestionNumber(rvGroup.questions[0])}-${rvQuestionNumber(rvGroup.questions[rvGroup.questions.length - 1])}`
-                                            : String(qNum);
+                                        const multiFirst = rvGroup?.questions[0] || q;
+                                        const multiLast = rvGroup?.questions[rvGroup.questions.length - 1] || q;
+                                        const multiStart = rvQuestionNumber(multiFirst);
+                                        const multiEnd = rvQuestionNumber(multiLast) + getQuestionPointCount(multiLast) - 1;
+                                        const multiQNumLabel = multiEnd > multiStart ? `${multiStart}-${multiEnd}` : String(multiStart);
                                         const studentAns = multiOutcome ? multiOutcome.selected : rvSubmittedAnswers?.[q.id];
                                         const qGrouped = isMultiGroup ? {
                                             ...qWithOpts,
@@ -4281,9 +4278,7 @@
                                                   <div className="rv-q-card-head">
                                                       <div className="rv-q-stem">
                                                           <span className="rv-qnum-badge" style={{ marginRight: 8 }}>
-                                                              {rvGroup && rvGroup.questions.length > 1
-                                                                  ? `${rvQuestionNumber(rvGroup.questions[0])}-${rvQuestionNumber(rvGroup.questions[rvGroup.questions.length - 1])}`
-                                                                  : qNum}
+                                                              {isMultiGroup ? multiQNumLabel : qNum}
                                                           </span>
                                                           {questionBodyHtml ? (
                                                               <span dangerouslySetInnerHTML={{ __html: questionBodyHtml }} />

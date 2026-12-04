@@ -41,10 +41,16 @@
                   return groups;
               }
 
-              if (!isListening && totalQs === 40) {
-                  groups.push({ title: "Passage 1", questions: qs.slice(0, 13), startIndex: 0 });
-                  groups.push({ title: "Passage 2", questions: qs.slice(13, 26), startIndex: 13 });
-                  groups.push({ title: "Passage 3", questions: qs.slice(26, 40), startIndex: 26 });
+              if (!isListening && countQuestionPoints(qs) === 40) {
+                  const endAt = (point: number) => {
+                      let index = 0, units = 0;
+                      while (index < qs.length && units < point) units += getQuestionPointCount(qs[index++]);
+                      return index;
+                  };
+                  const firstEnd = endAt(13), secondEnd = endAt(26);
+                  groups.push({ title: "Passage 1", questions: qs.slice(0, firstEnd), startIndex: 0 });
+                  groups.push({ title: "Passage 2", questions: qs.slice(firstEnd, secondEnd), startIndex: firstEnd });
+                  groups.push({ title: "Passage 3", questions: qs.slice(secondEnd), startIndex: secondEnd });
                   return groups;
               }
               let chunkSize = 10;
@@ -1379,8 +1385,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                   );
               }
               const navG = navGroups[currentSectionIndex];
-              const qStart = navG ? navG.startIndex + 1 : 1;
-              const qEnd = navG ? navG.startIndex + navG.questions.length : qStart;
+              const allQuestions = activeExam.questions || [];
+              const firstQuestion = navG?.questions[0];
+              const lastQuestion = navG?.questions[navG.questions.length - 1];
+              const qStart = firstQuestion ? getQuizQuestionNumber(allQuestions, firstQuestion.id) : 1;
+              const qEnd = lastQuestion ? getQuizQuestionNumber(allQuestions, lastQuestion.id) + getQuestionPointCount(lastQuestion) - 1 : qStart;
               const listeningBanner = String(activeExam.type).toLowerCase().includes("listen") || (activeExam.type === "Integrated" && currentSectionIndex === 0);
               const label = listeningBanner
                   ? `Part ${currentSectionIndex + 1}`
@@ -2181,8 +2190,9 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                    const showContext = !isFlowChartGroup && !isMapPlanMatching && !isHtmlEmpty(group.context) && (isListeningLayout || group.context !== mainPassage) && (!isExternalDiagramGroup || displaySafeContext.replace(/<[^>]*>/g, '').trim().length > 0);
 
                   // ĐàFIX: Tự động tính toán Header "Questions X-Y" chuẩn IDP
-                  const firstGlobalIdx = (activeExam.questions || []).findIndex((x:any) => x.id === group.questions[0].id) + 1;
-                  const lastGlobalIdx = (activeExam.questions || []).findIndex((x:any) => x.id === group.questions[group.questions.length - 1].id) + 1;
+                  const firstGlobalIdx = getQuizQuestionNumber(activeExam.questions || [], group.questions[0].id);
+                  const lastQuestion = group.questions[group.questions.length - 1];
+                  const lastGlobalIdx = getQuizQuestionNumber(activeExam.questions || [], lastQuestion.id) + getQuestionPointCount(lastQuestion) - 1;
                   const groupTitle = firstGlobalIdx === lastGlobalIdx ? `Question ${firstGlobalIdx}` : `Questions ${firstGlobalIdx}–${lastGlobalIdx}`;
                   
                   // Kiểm tra xem backend đã parse title vào trong instruction/context chưa, nếu chưa thì render
@@ -3031,12 +3041,12 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                      {/* HÀNG NAVIGATOR: PASSAGE N + ô số (active) / "X of Y" (inactive) */}
                      <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflowX: 'auto', padding: '0 20px', gap: 20, height: '100%' }}>
                          {navGroups.map((grp, gIdx) => {
-                             let answered = 0;
-                             grp.questions.forEach(q => { const a = examAnswers[q.id]; if (Array.isArray(a) ? a.length > 0 : (a !== undefined && a !== "")) answered++; });
+                             const answered = countAnsweredPoints(grp.questions, examAnswers);
+                             const totalPoints = countQuestionPoints(grp.questions);
                              const isActive = currentSectionIndex === gIdx;
                              const curId = (examCurrentQId && grp.questions.some(q => q.id === examCurrentQId)) ? examCurrentQId : null;
-                             const allDone = grp.questions.length > 0 && answered === grp.questions.length;
-                             const pct = grp.questions.length ? Math.round((answered / grp.questions.length) * 100) : 0;
+                             const allDone = totalPoints > 0 && answered === totalPoints;
+                             const pct = totalPoints ? Math.round((answered / totalPoints) * 100) : 0;
                              return (
                                  <div key={gIdx} style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
                                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 4, flexShrink: 0 }}>
@@ -3093,7 +3103,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                              })()}
                                          </div>
                                      ) : (
-                                         <span style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>{answered} of {grp.questions.length}</span>
+                                         <span style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>{answered} of {totalPoints}</span>
                                      )}
                                  </div>
                              );

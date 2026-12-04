@@ -1,5 +1,9 @@
 # IELTS OS
 
+### IELTS question counts
+
+For Listening/Reading/Integrated, the displayed total and passage ranges count **scoring units**, not stored question objects. A single `CHOICE_MULTIPLE` object with three distinct correct options represents three numbered IELTS questions and up to three raw-score points; the object and saved answer remain single. `src/questionCounting.ts` is the frontend source for question weights, numbering, answered progress and multiple-selection partial credit. Legacy imported answer keys using letters remain supported. Quest question selection still uses object counts because it selects stored records; do not substitute scoring-unit counts into subset bounds without updating the matching server contract. Existing result scores/totals are not rewritten.
+
 IELTS OS là ứng dụng web quản lý việc dạy, luyện tập và thi IELTS trên máy tính. Giáo viên quản lý học viên, lịch học, học phí, thư viện đề, giao bài và chấm Writing; học viên làm bài Listening/Reading/Writing/Integrated, xem kết quả và giải thích AI, học từ vựng và hoàn thành Quest. Gói kỳ thi thật điều phối nhiều bài thi theo thứ tự, lịch và chính sách do giáo viên cấu hình.
 
 Repository chứa frontend, API, bộ parser/tạo DOCX, cấu hình Firebase và kiểm thử. Phần lớn business logic và state frontend tập trung trong một template lớn; các tệp `components_split/*.txt` là đoạn TSX được ghép vào template, không phải các component độc lập được import.

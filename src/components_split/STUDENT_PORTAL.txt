@@ -2969,7 +2969,7 @@
                                 <span style={{fontSize: 10, background: C.card, padding: '2px 6px', borderRadius: 4}}>{q.type}</span>
                             </div>
                             <div style={{fontSize: 12, color: C.sub, marginTop: 4, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6}}>
-                                <span>{q.timeLimit} {t('time_limit')} • {typeof (q as any).questionCount === 'number' ? (q as any).questionCount : (q.questions || []).length} {t('questions_count')} • {attemptDisplay}</span>
+                                <span>{q.timeLimit} {t('time_limit')} • {typeof (q as any).questionCount === 'number' ? (q as any).questionCount : getQuizPointTotal(q)} {t('questions_count')} • {attemptDisplay}</span>
                                 {latestResult && (
                                   <span style={{fontSize: 11, fontWeight: 700, color: C.succ, background: `${C.succ}15`, padding: '1px 6px', borderRadius: 4}}>
                                     ✓ {tx('Đã làm', 'Completed')}{latestResult.band ? ` · Band ${latestResult.band}` : ''} ({latestResult.score}/{latestResult.total})

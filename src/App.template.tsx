@@ -28,6 +28,7 @@ import type {
 import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
+import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
 import {
   fetchStudentBootstrap,
   studentRequest,
@@ -2045,64 +2046,6 @@ interface WritingGrading {
 interface QuizResult { id: string; quizId: string; quizTitle: string; studentId: string; studentName: string; date: string; score: number; total: number; band: number | string; cheatCount: number; submittedAt?: number; submissionId?: string; startTime?: string; endTime?: string; durationSeconds?: number; deviceInfo?: string; ipAddress?: string; teacherFeedback?: string; writingScores?: Record<string, string | number>; writingGrading?: WritingGrading; answers: Record<string, any>; scratchpad?: string; flaggedQuestions?: string[]; isRead?: boolean; topicAssignmentId?: string; topicNodeId?: string; questPassed?: boolean; questQuestionIds?: string[]; hiddenFromStudent?: boolean; realExamPackageId?: string; realExamPackageTitle?: string; realExamAttemptId?: string; realExamOrderIndex?: number; testTakerId?: string; }
 interface QuestStatusNotice { kind: "passed" | "failed" | "changed"; score?: number; total?: number; percentage?: number; threshold?: number; rewards?: string[]; pendingSync?: boolean; }
 
-const normalizeChoiceMultipleIndexes = (value: any): number[] => {
-  const raw = Array.isArray(value) ? value : (value === undefined || value === null || value === "" ? [] : [value]);
-  return Array.from(new Set(raw.map(Number).filter(Number.isInteger)));
-};
-
-// A "choose TWO/THREE" item is sometimes stored as consecutive CHOICE_MULTIPLE
-// records with one shared option bank. They are one response set, not independent
-// questions whose answers should be paired in click order.
-const getQuizScoringGroups = (questions: any[] = []) => {
-  const groups: { questions: any[]; isChoiceMultiple: boolean }[] = [];
-  for (let index = 0; index < questions.length; index++) {
-    const question = questions[index];
-    if (question?.type !== "CHOICE_MULTIPLE") {
-      groups.push({ questions: [question], isChoiceMultiple: false });
-      continue;
-    }
-    const grouped = [question];
-    let cursor = index + 1;
-    const optionKey = JSON.stringify(question.options || []);
-    const passageKey = question.passageIndex ?? null;
-    while (
-      cursor < questions.length
-      && questions[cursor]?.type === "CHOICE_MULTIPLE"
-      && JSON.stringify(questions[cursor].options || []) === optionKey
-      && (questions[cursor].passageIndex ?? null) === passageKey
-    ) {
-      grouped.push(questions[cursor]);
-      cursor++;
-    }
-    groups.push({ questions: grouped, isChoiceMultiple: true });
-    index = cursor - 1;
-  }
-  return groups;
-};
-
-const getChoiceMultipleOutcome = (questions: any[], answers: Record<string, any> = {}) => {
-  const correct = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(question?.correctAnswer))));
-  const selected = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(answers?.[question?.id]))));
-  const total = Math.max(1, correct.length);
-  const selectedCorrectly = selected.filter(index => correct.includes(index));
-  const selectedIncorrectly = selected.filter(index => !correct.includes(index));
-  const missing = correct.filter(index => !selected.includes(index));
-  // The exam UI caps selections at the requested number. Treat tampered/legacy
-  // over-selections as invalid rather than allowing a learner to tick every option.
-  const score = selected.length > total ? 0 : selectedCorrectly.length;
-  return {
-    correct,
-    selected,
-    selectedCorrectly,
-    selectedIncorrectly,
-    missing,
-    total,
-    score,
-    skipped: Math.max(0, total - selected.length),
-    isFullyCorrect: score === total && selectedIncorrectly.length === 0,
-  };
-};
-
 const normalizeAnswerSpacing = (value: any) => String(value ?? "")
   .replace(/<[^>]+>/g, " ")
   .replace(/&(?:nbsp|ensp|emsp|thinsp);/gi, " ")
@@ -2187,10 +2130,11 @@ const isSingleQuestionCorrect = (question: any, answer: any) => {
 const getQuizScoreSummary = (quizOrQuestions: any, answers: Record<string, any> = {}) => {
   const questions = (Array.isArray(quizOrQuestions) ? quizOrQuestions : (quizOrQuestions?.questions || []))
     .filter((question: any) => String(question?.type || "").toUpperCase() !== "WRITING");
+  const sectionById = Array.isArray(quizOrQuestions) ? new Map<string, number>() : getQuestionSectionMap(quizOrQuestions);
   let score = 0;
   let total = 0;
   let skipped = 0;
-  const groups = getQuizScoringGroups(questions).map(group => {
+  const groups = getQuizScoringGroups(questions, sectionById).map(group => {
     if (group.isChoiceMultiple) {
       const multiple = getChoiceMultipleOutcome(group.questions, answers);
       score += multiple.score;
@@ -2210,29 +2154,8 @@ const getQuizScoreSummary = (quizOrQuestions: any, answers: Record<string, any> 
   return { score, total, skipped, incorrect: Math.max(0, total - score - skipped), groups };
 };
 
-const getQuestionPointCount = (q: any) =>
-  q?.type === "CHOICE_MULTIPLE" && Array.isArray(q.correctAnswer)
-    ? Math.max(1, q.correctAnswer.length)
-    : 1;
-
 const getQuizPointTotal = (quiz: any) =>
   getQuizScoreSummary(quiz, {}).total;
-
-const getQuizQuestionNumber = (questions: any[] = [], qId: string) => {
-  let n = 1;
-  for (const q of questions) {
-    if (q?.id === qId) return n;
-    n += getQuestionPointCount(q);
-  }
-  const fallbackIdx = questions.findIndex((q: any) => q?.id === qId);
-  return fallbackIdx >= 0 ? fallbackIdx + 1 : 1;
-};
-
-const getQuizQuestionLabel = (questions: any[] = [], q: any) => {
-  const start = getQuizQuestionNumber(questions, q?.id);
-  const end = start + getQuestionPointCount(q) - 1;
-  return end > start ? `${start}-${end}` : `${start}`;
-};
 
 const toRomanNumeral = (value: number) => {
   let number = Math.max(1, Math.floor(Number(value) || 1));
@@ -7641,12 +7564,13 @@ const applyWorkspaceSnapshot = (snap: any) => {
                 }
             } else {
                 setLiveSessions(prev => {
-                    const ansCount = Object.keys(state.examAnswers).filter(k => state.examAnswers[k] !== undefined && state.examAnswers[k] !== "").length;
-                    const pct = Math.round((ansCount / state.activeExam!.questions.length) * 100);
+                    const ansCount = countAnsweredPoints(state.activeExam!.questions, state.examAnswers, getQuestionSectionMap(state.activeExam));
+                    const totalPoints = getQuizPointTotal(state.activeExam);
+                    const pct = totalPoints ? Math.round((ansCount / totalPoints) * 100) : 0;
                     const me = state.students.find(s => s.email?.toLowerCase() === examUser.email?.toLowerCase());
                     const newSession: LiveSession = {
                         id: examUser.email || "unknown", studentId: me?.id || "unknown", studentName: me?.name || examUser.email?.split('@')[0] || "Student",
-                        quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: state.activeExam!.questions.length,
+                        quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: totalPoints,
                         lastUpdate: getRealTime(), isCheating: state.examCheatCount > 0, progressPct: pct
                     };
                     const nx = prev.filter(x => x.id !== newSession.id);
@@ -8929,7 +8853,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
           isVietnameseHighSchoolIntegrated: quizTypeLower.includes("integrated") && qSectionIndex >= 1 && qSectionIndex <= 6,
           answerSequence,
           questionIndex: timestampQuestionIndex >= 0 ? timestampQuestionIndex : undefined,
-          questionCount: timestampQuestions.length || undefined,
+          questionCount: countQuestionPoints(timestampQuestions) || undefined,
           // The backend scores these against real transcript blocks and requires
           // more than one specific clue before it may expose a seek control.
           timestampHints: isListeningQuestion ? [stripTags(q.text), correctStr, optStr].filter(Boolean).join("\n") : "",
@@ -10872,6 +10796,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
         passingThresholdPercent: 0,
         mode: "practice" as const,
         timeLimitMinutes: quiz.timeLimit,
+        // Quest questionCount selects stored objects; scoring units are counted at submission.
         questionCount: quiz.questions.length,
       })),
       rewards: [],
@@ -12492,7 +12417,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
               const queued = submitResp?.__queued === true;
               const serverScore = typeof submitResp?.score === "number" ? submitResp.score : 0;
-              const serverTotal = typeof submitResp?.total === "number" ? submitResp.total : (writingExam ? 0 : examSnapshot.questions.length);
+              const serverTotal = typeof submitResp?.total === "number" ? submitResp.total : (writingExam ? 0 : getQuizPointTotal(examSnapshot));
               const serverBand = submitResp?.band ?? (writingExam ? "Pending" : getIeltsBand(serverScore, serverTotal, examSnapshot.type));
               let questNotice: QuestStatusNotice | null = null;
               let questPassed = false;

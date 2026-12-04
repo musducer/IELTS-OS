@@ -88,6 +88,30 @@ class QuestBoundaryTests(unittest.TestCase):
         self.assertEqual(self.db.rows['ielts_students/a']['liveSessions'], [])
         self.assertEqual(self.db.rows['ielts_workspace/live_arena']['sessions'], [])
 
+    def test_arena_progress_uses_multiple_selection_scoring_units(self):
+        exam = self.db.rows['ielts_workspace/trung_linh_data/quizzes/exam1']
+        exam['questions'] = [
+            {'id': 'multi', 'type': 'CHOICE_MULTIPLE', 'options': ['A', 'B', 'C', 'D', 'E'],
+             'correctAnswer': [1, 3, 4]},
+            {'id': 'single', 'type': 'BLANK', 'correctAnswer': 'yes'},
+        ]
+        self.db.rows['ielts_students/a/attempts/attempt_123']['answers'] = {'multi': [1, 3, 3]}
+        result = quest.arena_heartbeat(self.db, 'a',
+            {'requestId': 'heartbeat_multi_123', 'attemptId': 'attempt_123'}, run_tx)
+        self.assertEqual((result['answeredCount'], result['totalQ'], result['progressPct']), (2, 4, 50.0))
+
+    def test_arena_progress_keeps_legacy_section_boundary(self):
+        exam = self.db.rows['ielts_workspace/trung_linh_data/quizzes/exam1']
+        exam['questions'] = [
+            {'id': 'first', 'type': 'CHOICE_MULTIPLE', 'options': ['A', 'B'], 'correctAnswer': [1]},
+            {'id': 'second', 'type': 'CHOICE_MULTIPLE', 'options': ['A', 'B'], 'correctAnswer': [1]},
+        ]
+        exam['sections'] = [{'questions': [exam['questions'][0]]}, {'questions': [exam['questions'][1]]}]
+        self.db.rows['ielts_students/a/attempts/attempt_123']['answers'] = {'first': [1], 'second': [1]}
+        result = quest.arena_heartbeat(self.db, 'a',
+            {'requestId': 'heartbeat_sections_123', 'attemptId': 'attempt_123'}, run_tx)
+        self.assertEqual((result['answeredCount'], result['totalQ']), (2, 2))
+
     def test_quest_progression_fails_closed_without_server_launch_context(self):
         with self.assertRaises(quest.QuestCommandError) as caught:
             quest.complete_quest_node(self.db, 'a', {'attemptId': 'attempt_123',

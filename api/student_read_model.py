@@ -2,6 +2,10 @@
 from copy import deepcopy
 import threading
 import time
+try:
+    from api.question_counting import scoring_unit_count, scoring_unit_weight, scoring_questions_with_section_boundaries
+except ImportError:
+    from question_counting import scoring_unit_count, scoring_unit_weight, scoring_questions_with_section_boundaries
 
 
 # Explicit exam allow-list. Unknown fields, including future grading metadata, stay private.
@@ -41,10 +45,10 @@ def invalidate_quiz_catalog_cache():
 def _quiz_question_count(live):
     questions = live.get('questions')
     if isinstance(questions, list) and questions:
-        return len(questions)
+        return scoring_unit_count(scoring_questions_with_section_boundaries(live))
     sections = live.get('sections')
     if isinstance(sections, list) and sections:
-        total = sum(len(sec.get('questions') or []) for sec in sections if isinstance(sec, dict))
+        total = sum(scoring_unit_count(sec.get('questions') or []) for sec in sections if isinstance(sec, dict))
         if total:
             return total
     writing_tasks = live.get('writingTasks')
@@ -63,7 +67,7 @@ def _quiz_category_breakdown(live):
             continue
         cid = q.get('categoryId')
         if isinstance(cid, str) and cid:
-            counts[cid] = counts.get(cid, 0) + 1
+            counts[cid] = counts.get(cid, 0) + scoring_unit_weight(q)
     return [{'categoryId': cid, 'label': cid, 'questionCount': count} for cid, count in counts.items()]
 
 

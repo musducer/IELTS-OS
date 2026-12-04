@@ -28,6 +28,7 @@ import type {
 import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
+import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
 import {
   fetchStudentBootstrap,
   studentRequest,
@@ -2045,64 +2046,6 @@ interface WritingGrading {
 interface QuizResult { id: string; quizId: string; quizTitle: string; studentId: string; studentName: string; date: string; score: number; total: number; band: number | string; cheatCount: number; submittedAt?: number; submissionId?: string; startTime?: string; endTime?: string; durationSeconds?: number; deviceInfo?: string; ipAddress?: string; teacherFeedback?: string; writingScores?: Record<string, string | number>; writingGrading?: WritingGrading; answers: Record<string, any>; scratchpad?: string; flaggedQuestions?: string[]; isRead?: boolean; topicAssignmentId?: string; topicNodeId?: string; questPassed?: boolean; questQuestionIds?: string[]; hiddenFromStudent?: boolean; realExamPackageId?: string; realExamPackageTitle?: string; realExamAttemptId?: string; realExamOrderIndex?: number; testTakerId?: string; }
 interface QuestStatusNotice { kind: "passed" | "failed" | "changed"; score?: number; total?: number; percentage?: number; threshold?: number; rewards?: string[]; pendingSync?: boolean; }
 
-const normalizeChoiceMultipleIndexes = (value: any): number[] => {
-  const raw = Array.isArray(value) ? value : (value === undefined || value === null || value === "" ? [] : [value]);
-  return Array.from(new Set(raw.map(Number).filter(Number.isInteger)));
-};
-
-// A "choose TWO/THREE" item is sometimes stored as consecutive CHOICE_MULTIPLE
-// records with one shared option bank. They are one response set, not independent
-// questions whose answers should be paired in click order.
-const getQuizScoringGroups = (questions: any[] = []) => {
-  const groups: { questions: any[]; isChoiceMultiple: boolean }[] = [];
-  for (let index = 0; index < questions.length; index++) {
-    const question = questions[index];
-    if (question?.type !== "CHOICE_MULTIPLE") {
-      groups.push({ questions: [question], isChoiceMultiple: false });
-      continue;
-    }
-    const grouped = [question];
-    let cursor = index + 1;
-    const optionKey = JSON.stringify(question.options || []);
-    const passageKey = question.passageIndex ?? null;
-    while (
-      cursor < questions.length
-      && questions[cursor]?.type === "CHOICE_MULTIPLE"
-      && JSON.stringify(questions[cursor].options || []) === optionKey
-      && (questions[cursor].passageIndex ?? null) === passageKey
-    ) {
-      grouped.push(questions[cursor]);
-      cursor++;
-    }
-    groups.push({ questions: grouped, isChoiceMultiple: true });
-    index = cursor - 1;
-  }
-  return groups;
-};
-
-const getChoiceMultipleOutcome = (questions: any[], answers: Record<string, any> = {}) => {
-  const correct = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(question?.correctAnswer))));
-  const selected = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(answers?.[question?.id]))));
-  const total = Math.max(1, correct.length);
-  const selectedCorrectly = selected.filter(index => correct.includes(index));
-  const selectedIncorrectly = selected.filter(index => !correct.includes(index));
-  const missing = correct.filter(index => !selected.includes(index));
-  // The exam UI caps selections at the requested number. Treat tampered/legacy
-  // over-selections as invalid rather than allowing a learner to tick every option.
-  const score = selected.length > total ? 0 : selectedCorrectly.length;
-  return {
-    correct,
-    selected,
-    selectedCorrectly,
-    selectedIncorrectly,
-    missing,
-    total,
-    score,
-    skipped: Math.max(0, total - selected.length),
-    isFullyCorrect: score === total && selectedIncorrectly.length === 0,
-  };
-};
-
 const normalizeAnswerSpacing = (value: any) => String(value ?? "")
   .replace(/<[^>]+>/g, " ")
   .replace(/&(?:nbsp|ensp|emsp|thinsp);/gi, " ")
@@ -2187,10 +2130,11 @@ const isSingleQuestionCorrect = (question: any, answer: any) => {
 const getQuizScoreSummary = (quizOrQuestions: any, answers: Record<string, any> = {}) => {
   const questions = (Array.isArray(quizOrQuestions) ? quizOrQuestions : (quizOrQuestions?.questions || []))
     .filter((question: any) => String(question?.type || "").toUpperCase() !== "WRITING");
+  const sectionById = Array.isArray(quizOrQuestions) ? new Map<string, number>() : getQuestionSectionMap(quizOrQuestions);
   let score = 0;
   let total = 0;
   let skipped = 0;
-  const groups = getQuizScoringGroups(questions).map(group => {
+  const groups = getQuizScoringGroups(questions, sectionById).map(group => {
     if (group.isChoiceMultiple) {
       const multiple = getChoiceMultipleOutcome(group.questions, answers);
       score += multiple.score;
@@ -2210,29 +2154,8 @@ const getQuizScoreSummary = (quizOrQuestions: any, answers: Record<string, any> 
   return { score, total, skipped, incorrect: Math.max(0, total - score - skipped), groups };
 };
 
-const getQuestionPointCount = (q: any) =>
-  q?.type === "CHOICE_MULTIPLE" && Array.isArray(q.correctAnswer)
-    ? Math.max(1, q.correctAnswer.length)
-    : 1;
-
 const getQuizPointTotal = (quiz: any) =>
   getQuizScoreSummary(quiz, {}).total;
-
-const getQuizQuestionNumber = (questions: any[] = [], qId: string) => {
-  let n = 1;
-  for (const q of questions) {
-    if (q?.id === qId) return n;
-    n += getQuestionPointCount(q);
-  }
-  const fallbackIdx = questions.findIndex((q: any) => q?.id === qId);
-  return fallbackIdx >= 0 ? fallbackIdx + 1 : 1;
-};
-
-const getQuizQuestionLabel = (questions: any[] = [], q: any) => {
-  const start = getQuizQuestionNumber(questions, q?.id);
-  const end = start + getQuestionPointCount(q) - 1;
-  return end > start ? `${start}-${end}` : `${start}`;
-};
 
 const toRomanNumeral = (value: number) => {
   let number = Math.max(1, Math.floor(Number(value) || 1));
@@ -7641,12 +7564,13 @@ const applyWorkspaceSnapshot = (snap: any) => {
                 }
             } else {
                 setLiveSessions(prev => {
-                    const ansCount = Object.keys(state.examAnswers).filter(k => state.examAnswers[k] !== undefined && state.examAnswers[k] !== "").length;
-                    const pct = Math.round((ansCount / state.activeExam!.questions.length) * 100);
+                    const ansCount = countAnsweredPoints(state.activeExam!.questions, state.examAnswers, getQuestionSectionMap(state.activeExam));
+                    const totalPoints = getQuizPointTotal(state.activeExam);
+                    const pct = totalPoints ? Math.round((ansCount / totalPoints) * 100) : 0;
                     const me = state.students.find(s => s.email?.toLowerCase() === examUser.email?.toLowerCase());
                     const newSession: LiveSession = {
                         id: examUser.email || "unknown", studentId: me?.id || "unknown", studentName: me?.name || examUser.email?.split('@')[0] || "Student",
-                        quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: state.activeExam!.questions.length,
+                        quizId: state.activeExam!.id, quizTitle: state.activeExam!.title, answeredCount: ansCount, totalQ: totalPoints,
                         lastUpdate: getRealTime(), isCheating: state.examCheatCount > 0, progressPct: pct
                     };
                     const nx = prev.filter(x => x.id !== newSession.id);
@@ -8929,7 +8853,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
           isVietnameseHighSchoolIntegrated: quizTypeLower.includes("integrated") && qSectionIndex >= 1 && qSectionIndex <= 6,
           answerSequence,
           questionIndex: timestampQuestionIndex >= 0 ? timestampQuestionIndex : undefined,
-          questionCount: timestampQuestions.length || undefined,
+          questionCount: countQuestionPoints(timestampQuestions) || undefined,
           // The backend scores these against real transcript blocks and requires
           // more than one specific clue before it may expose a seek control.
           timestampHints: isListeningQuestion ? [stripTags(q.text), correctStr, optStr].filter(Boolean).join("\n") : "",
@@ -10872,6 +10796,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
         passingThresholdPercent: 0,
         mode: "practice" as const,
         timeLimitMinutes: quiz.timeLimit,
+        // Quest questionCount selects stored objects; scoring units are counted at submission.
         questionCount: quiz.questions.length,
       })),
       rewards: [],
@@ -12492,7 +12417,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
               const queued = submitResp?.__queued === true;
               const serverScore = typeof submitResp?.score === "number" ? submitResp.score : 0;
-              const serverTotal = typeof submitResp?.total === "number" ? submitResp.total : (writingExam ? 0 : examSnapshot.questions.length);
+              const serverTotal = typeof submitResp?.total === "number" ? submitResp.total : (writingExam ? 0 : getQuizPointTotal(examSnapshot));
               const serverBand = submitResp?.band ?? (writingExam ? "Pending" : getIeltsBand(serverScore, serverTotal, examSnapshot.type));
               let questNotice: QuestStatusNotice | null = null;
               let questPassed = false;
@@ -14926,7 +14851,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
               if (grp?.isChoiceMultiple && grp.questions && grp.questions.length > 1) {
                   grp.questions.forEach((gq: any) => handledIds.add(gq.id));
                   const firstNum = rvQuestionNumber(grp.questions[0]);
-                  const lastNum = rvQuestionNumber(grp.questions[grp.questions.length - 1]);
+                  const lastQuestion = grp.questions[grp.questions.length - 1];
+                  const lastNum = rvQuestionNumber(lastQuestion) + getQuestionPointCount(lastQuestion) - 1;
                   list.push({
                       key: q.id,
                       targetQ: grp.questions[0],
@@ -14947,7 +14873,8 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   if (shared.length > 1) {
                       shared.forEach((sq: any) => handledIds.add(sq.id));
                       const firstNum = rvQuestionNumber(shared[0]);
-                      const lastNum = rvQuestionNumber(shared[shared.length - 1]);
+                      const lastQuestion = shared[shared.length - 1];
+                      const lastNum = rvQuestionNumber(lastQuestion) + getQuestionPointCount(lastQuestion) - 1;
                       list.push({
                           key: q.id,
                           targetQ: shared[0],
@@ -14964,7 +14891,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
               list.push({
                   key: q.id,
                   targetQ: q,
-                  label: String(qNum),
+                  label: getQuestionPointCount(q) > 1 ? `${qNum}-${qNum + getQuestionPointCount(q) - 1}` : String(qNum),
                   qNum,
                   qIds: [q.id],
                   isMerged: false,
@@ -14974,16 +14901,9 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       };
 
       // Counts across entire exam
-      let rvCorrectTotal = 0;
-      let rvWrongTotal = 0;
-      let rvSkippedTotal = 0;
-      rvAllQuestions.forEach((q: any) => {
-          const st = rvQuestionStatus(q);
-          const pts = getQuestionPointCount(q) || 1;
-          if (st === "correct") rvCorrectTotal += pts;
-          else if (st === "skipped") rvSkippedTotal += pts;
-          else rvWrongTotal += pts;
-      });
+      const rvCorrectTotal = rvScoreSummary.score;
+      const rvWrongTotal = rvScoreSummary.incorrect;
+      const rvSkippedTotal = rvScoreSummary.skipped;
       const rvTotalCount = rvScoreSummary.total || rvAllQuestions.length || 1;
       const rvLiveBand = rvIsIntegrated
           ? ((rvScoreSummary.score / Math.max(1, rvTotalCount)) * 10).toFixed(1)
@@ -18457,9 +18377,11 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
                                         const isMultiGroup = Boolean(rvGroup?.isChoiceMultiple || q.type === "CHOICE_MULTIPLE");
                                         const multiOutcome = isMultiGroup ? (rvGroup?.multiple || getChoiceMultipleOutcome(rvGroup ? rvGroup.questions : [q], rvSubmittedAnswers)) : null;
-                                        const multiQNumLabel = (rvGroup && rvGroup.questions.length > 1)
-                                            ? `${rvQuestionNumber(rvGroup.questions[0])}-${rvQuestionNumber(rvGroup.questions[rvGroup.questions.length - 1])}`
-                                            : String(qNum);
+                                        const multiFirst = rvGroup?.questions[0] || q;
+                                        const multiLast = rvGroup?.questions[rvGroup.questions.length - 1] || q;
+                                        const multiStart = rvQuestionNumber(multiFirst);
+                                        const multiEnd = rvQuestionNumber(multiLast) + getQuestionPointCount(multiLast) - 1;
+                                        const multiQNumLabel = multiEnd > multiStart ? `${multiStart}-${multiEnd}` : String(multiStart);
                                         const studentAns = multiOutcome ? multiOutcome.selected : rvSubmittedAnswers?.[q.id];
                                         const qGrouped = isMultiGroup ? {
                                             ...qWithOpts,
@@ -18498,9 +18420,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                                                   <div className="rv-q-card-head">
                                                       <div className="rv-q-stem">
                                                           <span className="rv-qnum-badge" style={{ marginRight: 8 }}>
-                                                              {rvGroup && rvGroup.questions.length > 1
-                                                                  ? `${rvQuestionNumber(rvGroup.questions[0])}-${rvQuestionNumber(rvGroup.questions[rvGroup.questions.length - 1])}`
-                                                                  : qNum}
+                                                              {isMultiGroup ? multiQNumLabel : qNum}
                                                           </span>
                                                           {questionBodyHtml ? (
                                                               <span dangerouslySetInnerHTML={{ __html: questionBodyHtml }} />
@@ -19114,10 +19034,16 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   return groups;
               }
 
-              if (!isListening && totalQs === 40) {
-                  groups.push({ title: "Passage 1", questions: qs.slice(0, 13), startIndex: 0 });
-                  groups.push({ title: "Passage 2", questions: qs.slice(13, 26), startIndex: 13 });
-                  groups.push({ title: "Passage 3", questions: qs.slice(26, 40), startIndex: 26 });
+              if (!isListening && countQuestionPoints(qs) === 40) {
+                  const endAt = (point: number) => {
+                      let index = 0, units = 0;
+                      while (index < qs.length && units < point) units += getQuestionPointCount(qs[index++]);
+                      return index;
+                  };
+                  const firstEnd = endAt(13), secondEnd = endAt(26);
+                  groups.push({ title: "Passage 1", questions: qs.slice(0, firstEnd), startIndex: 0 });
+                  groups.push({ title: "Passage 2", questions: qs.slice(firstEnd, secondEnd), startIndex: firstEnd });
+                  groups.push({ title: "Passage 3", questions: qs.slice(secondEnd), startIndex: secondEnd });
                   return groups;
               }
               let chunkSize = 10;
@@ -20452,8 +20378,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                   );
               }
               const navG = navGroups[currentSectionIndex];
-              const qStart = navG ? navG.startIndex + 1 : 1;
-              const qEnd = navG ? navG.startIndex + navG.questions.length : qStart;
+              const allQuestions = activeExam.questions || [];
+              const firstQuestion = navG?.questions[0];
+              const lastQuestion = navG?.questions[navG.questions.length - 1];
+              const qStart = firstQuestion ? getQuizQuestionNumber(allQuestions, firstQuestion.id) : 1;
+              const qEnd = lastQuestion ? getQuizQuestionNumber(allQuestions, lastQuestion.id) + getQuestionPointCount(lastQuestion) - 1 : qStart;
               const listeningBanner = String(activeExam.type).toLowerCase().includes("listen") || (activeExam.type === "Integrated" && currentSectionIndex === 0);
               const label = listeningBanner
                   ? `Part ${currentSectionIndex + 1}`
@@ -21254,8 +21183,9 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                    const showContext = !isFlowChartGroup && !isMapPlanMatching && !isHtmlEmpty(group.context) && (isListeningLayout || group.context !== mainPassage) && (!isExternalDiagramGroup || displaySafeContext.replace(/<[^>]*>/g, '').trim().length > 0);
 
                   // ĐàFIX: Tự động tính toán Header "Questions X-Y" chuẩn IDP
-                  const firstGlobalIdx = (activeExam.questions || []).findIndex((x:any) => x.id === group.questions[0].id) + 1;
-                  const lastGlobalIdx = (activeExam.questions || []).findIndex((x:any) => x.id === group.questions[group.questions.length - 1].id) + 1;
+                  const firstGlobalIdx = getQuizQuestionNumber(activeExam.questions || [], group.questions[0].id);
+                  const lastQuestion = group.questions[group.questions.length - 1];
+                  const lastGlobalIdx = getQuizQuestionNumber(activeExam.questions || [], lastQuestion.id) + getQuestionPointCount(lastQuestion) - 1;
                   const groupTitle = firstGlobalIdx === lastGlobalIdx ? `Question ${firstGlobalIdx}` : `Questions ${firstGlobalIdx}–${lastGlobalIdx}`;
                   
                   // Kiểm tra xem backend đã parse title vào trong instruction/context chưa, nếu chưa thì render
@@ -22104,12 +22034,12 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                      {/* HÀNG NAVIGATOR: PASSAGE N + ô số (active) / "X of Y" (inactive) */}
                      <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflowX: 'auto', padding: '0 20px', gap: 20, height: '100%' }}>
                          {navGroups.map((grp, gIdx) => {
-                             let answered = 0;
-                             grp.questions.forEach(q => { const a = examAnswers[q.id]; if (Array.isArray(a) ? a.length > 0 : (a !== undefined && a !== "")) answered++; });
+                             const answered = countAnsweredPoints(grp.questions, examAnswers);
+                             const totalPoints = countQuestionPoints(grp.questions);
                              const isActive = currentSectionIndex === gIdx;
                              const curId = (examCurrentQId && grp.questions.some(q => q.id === examCurrentQId)) ? examCurrentQId : null;
-                             const allDone = grp.questions.length > 0 && answered === grp.questions.length;
-                             const pct = grp.questions.length ? Math.round((answered / grp.questions.length) * 100) : 0;
+                             const allDone = totalPoints > 0 && answered === totalPoints;
+                             const pct = totalPoints ? Math.round((answered / totalPoints) * 100) : 0;
                              return (
                                  <div key={gIdx} style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
                                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 4, flexShrink: 0 }}>
@@ -22166,7 +22096,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                              })()}
                                          </div>
                                      ) : (
-                                         <span style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>{answered} of {grp.questions.length}</span>
+                                         <span style={{ fontSize: 12, color: '#9ca3af', whiteSpace: 'nowrap' }}>{answered} of {totalPoints}</span>
                                      )}
                                  </div>
                              );
@@ -25704,7 +25634,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                 <span style={{fontSize: 10, background: C.card, padding: '2px 6px', borderRadius: 4}}>{q.type}</span>
                             </div>
                             <div style={{fontSize: 12, color: C.sub, marginTop: 4, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6}}>
-                                <span>{q.timeLimit} {t('time_limit')} • {typeof (q as any).questionCount === 'number' ? (q as any).questionCount : (q.questions || []).length} {t('questions_count')} • {attemptDisplay}</span>
+                                <span>{q.timeLimit} {t('time_limit')} • {typeof (q as any).questionCount === 'number' ? (q as any).questionCount : getQuizPointTotal(q)} {t('questions_count')} • {attemptDisplay}</span>
                                 {latestResult && (
                                   <span style={{fontSize: 11, fontWeight: 700, color: C.succ, background: `${C.succ}15`, padding: '1px 6px', borderRadius: 4}}>
                                     ✓ {tx('Đã làm', 'Completed')}{latestResult.band ? ` · Band ${latestResult.band}` : ''} ({latestResult.score}/{latestResult.total})
@@ -27739,7 +27669,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                             <div style={{padding: '20px 20px 14px', borderBottom: `1px solid ${EB.line}`}}>
                                 <div style={{...ebEyebrow, marginBottom: 9}}><Ico name="compass" size={13} />{t('eb_nav_title')}</div>
                                 <div style={{fontFamily: EB.fDisplay, fontSize: 17, fontWeight: 600, color: EB.ink, lineHeight: 1.25, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>{editingQuiz.title || t('eb_quiz_fallback')}</div>
-                                <div style={{fontSize: 12, color: EB.sub, marginTop: 6, fontWeight: 500}}>{editingQuiz.type} <span style={{opacity: .5}}>·</span> <span style={{fontFamily: EB.fMono}}>{(editingQuiz.questions || []).length}</span> {t('eb_questions_unit')}</div>
+                                <div style={{fontSize: 12, color: EB.sub, marginTop: 6, fontWeight: 500}}>{editingQuiz.type} <span style={{opacity: .5}}>·</span> <span style={{fontFamily: EB.fMono}}>{getQuizPointTotal(editingQuiz)}</span> {t('eb_questions_unit')}</div>
                             </div>
                             <div style={{flex: 1, overflowY: 'auto', padding: '10px 8px'}}>
                                 {builderGroups.length === 0 && <div style={{fontSize: 12, color: EB.sub, fontStyle: 'italic', padding: 16, textAlign: 'center'}}>{t('eb_no_questions')}</div>}
@@ -27905,7 +27835,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                 </div>
                             </div>
 
-                            <div style={{...ebEyebrow, marginBottom: 22, paddingBottom: 14, borderBottom: `1px solid ${EB.line}`, width: '100%', justifyContent: 'flex-start', display: isWritingQuiz(editingQuiz) ? 'none' : undefined}}><Ico name="clipboard" size={13} />{t('eb_question_list')} <span style={{fontFamily: EB.fMono, color: EB.accent, marginLeft: 2}}>({(editingQuiz.questions || []).length})</span></div>
+                            <div style={{...ebEyebrow, marginBottom: 22, paddingBottom: 14, borderBottom: `1px solid ${EB.line}`, width: '100%', justifyContent: 'flex-start', display: isWritingQuiz(editingQuiz) ? 'none' : undefined}}><Ico name="clipboard" size={13} />{t('eb_question_list')} <span style={{fontFamily: EB.fMono, color: EB.accent, marginLeft: 2}}>({getQuizPointTotal(editingQuiz)})</span></div>
 
                             <div style={{display: isWritingQuiz(editingQuiz) ? 'none' : 'grid', gap: 0}}>
                                 {builderGroups.map((grp: any) => {
@@ -28929,7 +28859,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                         {examDocxBatch.map(item => {
                                             const parsedQuiz = item.quiz;
                                             const isWriting = isWritingQuiz(parsedQuiz);
-                                            const questionCount = isWriting ? normalizeWritingTasks(parsedQuiz).length : (parsedQuiz?.questions || []).length;
+                                            const questionCount = isWriting ? normalizeWritingTasks(parsedQuiz).length : getQuizPointTotal(parsedQuiz);
                                             const unit = isWriting ? tx('phần Writing', 'Writing tasks') : tx('câu hỏi', 'questions');
                                             const color = item.status === 'ready' ? C.succ : item.status === 'error' ? C.err : EB.sub;
                                             const label = item.status === 'ready' ? tx('Sẵn sàng', 'Ready') : item.status === 'error' ? tx('Lỗi parse', 'Parse error') : tx('Đang phân tích', 'Analyzing');

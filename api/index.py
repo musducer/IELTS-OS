@@ -29,9 +29,11 @@ from pathlib import Path
 try:
     from api.usage_budget import reserve_daily_units, request_units, BudgetExceeded
     from api.request_limits import RequestLimitsMiddleware
+    from api.question_counting import scoring_unit_count
 except ImportError:
     from usage_budget import reserve_daily_units, request_units, BudgetExceeded
     from request_limits import RequestLimitsMiddleware
+    from question_counting import scoring_unit_count
 
 logger = logging.getLogger("ielts-os")
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile, Body, status
@@ -2058,7 +2060,7 @@ def process_block(block_type: str, lines: List[Any], target_questions: List[Dict
 
         question = {
             "id": f"q_{int(time.time() * 1000)}_{len(target_questions)}",
-            "questionNumber": int(q["questionNumber"]) if str(q.get("questionNumber", "")).isdigit() else len(target_questions) + 1,
+            "questionNumber": int(q["questionNumber"]) if str(q.get("questionNumber", "")).isdigit() else scoring_unit_count(target_questions) + 1,
             "type": output_type,
             "subType": sub_t, 
             "instruction": clean_ins, 
