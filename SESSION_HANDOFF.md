@@ -1,5 +1,9 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Product audit UX release — 2026-12-06
+
+Commit `00df4c7` sửa IOS-001 đến IOS-004 trong phòng thi: nhãn Writing/Integrated ở màn hình hướng dẫn, hiển thị tên thay email và nút thoát không xuống dòng, bộ chọn Part ở viewport hẹp, và chặn popup thưởng điểm danh trong ngữ cảnh chuẩn bị/làm bài. Đã push `main` và deploy Vercel production `dpl_ADcF2yz28A9wMPBRgUWdrHdzHwnH` (`READY`, alias `https://ieltsos.vercel.app`). Kiểm thử local: 44 Python tests, Node regression cho nhãn đề/API học viên/offline replay, TypeScript, Vite build và diff check; production GET `/` và `/api/health` qua. Chưa kiểm tra trực quan bố cục 668/390 px bằng tài khoản học viên thật; các gate về recovery, đồng hồ và accessibility trong audit vẫn chưa được xác nhận end-to-end.
+
 ## Published Choose THREE hotfix — 2026-12-06
 
 `CHOICE_MULTIPLE` trong đề thật được API lược `correctAnswer`; frontend trước đây suy số ô được chọn từ đáp án đã bị lược nên giới hạn Choose THREE thành một ô và đếm thiếu điểm tiến độ. `public_exam` hiện gửi `scoringUnitCount` tính từ đáp án lưu trên máy chủ, không gửi khóa đáp án. `questionCounting.ts` dùng giá trị này khi chỉ có dữ liệu công khai; Exam Builder hiển thị tổng scoring units qua `getQuizPointTotal`. Không đổi dữ liệu Firestore hay kết quả cũ. Commit ứng dụng `7115cf3` đã push `main` và deploy Vercel production `dpl_5iWm4WgvDfJLEwW4VuyGzf4Y6cTK` (`READY`, alias `https://ieltsos.vercel.app`). Kiểm thử: 49 Python tests, Node counting regression, TypeScript, Vite build; production GET `/` và `/api/health` qua. Chưa có xác nhận thủ công bằng tài khoản học viên thật sau deploy.
