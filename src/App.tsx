@@ -29,6 +29,7 @@ import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
 import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
+import { examInstructionLabel } from "./examInstruction";
 import {
   fetchStudentBootstrap,
   studentRequest,
@@ -4210,6 +4211,8 @@ export default function IeltsSupremeOS() {
   const [keyEditingQuiz, setKeyEditingQuiz] = useState<Quiz | null>(null);
   const [activeExam, setActiveExam] = useState<Quiz | null>(null);
   const [pendingExamState, setPendingExamState] = useState<{quiz: Quiz, isPreview: boolean, isStudentTestUI: boolean} | null>(null);
+  const examContextRef = useRef(false);
+  examContextRef.current = Boolean(activeExam || pendingExamState);
   const [reviewLoadingId, setReviewLoadingId] = useState<string | null>(null);
   const [examLaunchLoadingId, setExamLaunchLoadingId] = useState<string | null>(null);
   const [confirmStartLoading, setConfirmStartLoading] = useState<boolean>(false);
@@ -5947,7 +5950,7 @@ export default function IeltsSupremeOS() {
                   } : s));
                   let msg = `DAILY ATTENDANCE: +${dailyPart} Coins\n Current streak: ${streak} days.`;
                   if (streakBonus > 0) msg += `\n 7-DAY STREAK BONUS: +${streakBonus} Coins!`;
-                  alert(msg);
+                  if (!examContextRef.current) alert(msg);
               }).catch((err: any) => {
                   if (!(err instanceof StudentApiError && err.status === 409)) {
                       setHasClaimedDaily(false);
@@ -5984,7 +5987,7 @@ export default function IeltsSupremeOS() {
           }
           newCoins += bonusCoins;
           dailyCoinOperation = makeCoinOperation(meLocal.id, bonusCoins, "DAILY_ATTENDANCE");
-          alert(msg);
+          if (!examContextRef.current) alert(msg);
       }
 
       if (shouldUpdate) {
@@ -18925,7 +18928,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                           <div style={{ width: 1, height: 24, background: 'rgba(255,255,255,0.2)', flexShrink: 0 }}></div>
                           <div>
                               <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.3 }}>{q.title}</div>
-                              <div style={{ fontSize: 12, opacity: 0.6, marginTop: 2 }}>{isListeningExam ? 'Listening Test' : 'Academic Reading Test'} · {q.timeLimit} min · {(q.questions || []).length} questions</div>
+                              <div style={{ fontSize: 12, opacity: 0.6, marginTop: 2 }}>{examInstructionLabel(q.type)} · {q.timeLimit} min · {isWritingQuiz(q) ? normalizeWritingTasks(q).length : getQuizPointTotal(q)} questions</div>
                           </div>
                       </div>
 
@@ -19846,6 +19849,17 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                       .idp-pnav-label { background: transparent; border: none; cursor: pointer; font-size: 14px; font-weight: 700; color: var(--esub); padding: 4px 2px; white-space: nowrap; transition: color 0.15s; }
                       .idp-pnav-label.active { color: var(--etext); font-weight: 800; }
                       .idp-pnav-label:hover { color: var(--eblue); }
+                      .idp-exam-header-left { min-width:0; flex:1 1 auto; }
+                      .idp-exam-candidate { min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+                      .idp-exam-header-controls { flex:none; }
+                      .idp-preview-exit { white-space:nowrap; flex:none; }
+                      .idp-mobile-part-picker { display:none; }
+                      @media (max-width:720px) {
+                        .idp-exam-header-left { gap:8px !important; }
+                        .idp-exam-candidate { font-size:13px !important; }
+                        .idp-exam-header-controls { gap:8px !important; }
+                        .idp-mobile-part-picker { display:block; flex:none; min-width:95px; max-width:130px; margin:6px 0 6px 8px; padding:5px; border:1px solid var(--eborder); border-radius:4px; background:var(--epanel); color:var(--etext); font-weight:700; }
+                      }
                       .idp-submit-btn { width: 50px; height: 100%; background: #222; border: none; cursor: pointer; display: flex; justify-content: center; align-items: center; transition: 0.2s; }
                       .idp-submit-btn:hover { background: #000; }
                       /* === NÚT CHUYỂN CÂU (PREV/NEXT) + SUBMIT — giống realieltsexams === */
@@ -20267,12 +20281,12 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                   )}
 
                   {/* HEADER — Top_Bar chuẩn IDP SẠCH */}
-                  <div style={{ display: 'flex', flex: 'none', background: 'var(--epanel)', padding: "0 24px", borderBottom: `1px solid var(--eborder)`, position: "sticky", top: 0, zIndex: 100, justifyContent: "space-between", alignItems: "center", height: 60, color: 'var(--etext)' }}>
+                  <div style={{ display: 'flex', flex: 'none', background: 'var(--epanel)', padding: "0 12px", borderBottom: `1px solid var(--eborder)`, position: "sticky", top: 0, zIndex: 100, justifyContent: "space-between", alignItems: "center", height: 60, color: 'var(--etext)' }}>
                       {/* LEFT: Logo + Exam title */}
-                      <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+                      <div className="idp-exam-header-left" style={{ display: "flex", alignItems: "center", gap: 20 }}>
                           <img src={examTheme === 'dark' || examTheme === 'yellow' ? "https://d2snzxottmona5.cloudfront.net/releases/3.60.0/images/logo/ielts-white.svg" : "https://d2snzxottmona5.cloudfront.net/releases/3.60.0/images/logo/ielts.svg"} alt="IELTS" style={{ height: 26, userSelect: 'none', flexShrink: 0 }} />
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                              <div style={{ fontWeight: 800, fontSize: 16 }}>{activeExam.realExamContext ? activeExam.realExamContext.testTakerId : `${students.find(s => s.email?.toLowerCase() === currentUser?.email?.toLowerCase())?.name || "Student"} | ${currentUser?.email}`}</div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                              <div className="idp-exam-candidate" style={{ fontWeight: 800, fontSize: 16 }}>{activeExam.realExamContext ? activeExam.realExamContext.testTakerId : (students.find(s => s.email?.toLowerCase() === currentUser?.email?.toLowerCase())?.name || "Student")}</div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
                                   {(!isPreview) && (
                                       <div className={isTimeRunningOut ? 'pulse-fast' : ''} style={{ fontSize: 13, fontWeight: 600, color: isTimeRunningOut ? '#d32f2f' : 'var(--esub)' }}>
@@ -20296,10 +20310,10 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                       </div>
 
                       {/* RIGHT: Controls */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
+                      <div className="idp-exam-header-controls" style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
                           {/* Preview Exit */}
                           {isPreview && (
-                              <button onClick={() => { setActiveExam(null); setIsPreview(false); if (document.fullscreenElement) document.exitFullscreen().catch(()=>{}); }}
+                              <button className="idp-preview-exit" onClick={() => { setActiveExam(null); setIsPreview(false); if (document.fullscreenElement) document.exitFullscreen().catch(()=>{}); }}
                                   style={{background: 'var(--etext)', color: 'var(--ebg)', padding: '6px 16px', fontSize: 13, fontWeight: 700, borderRadius: 3, border: 'none', cursor: 'pointer'}}>
                                   {userRole === "STUDENT" ? "EXIT TEST UI" : "EXIT PREVIEW"}
                               </button>
@@ -22031,6 +22045,9 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                     </div>;
                 })()}
                 <div className="idp-footer-nav" style={{ display: isWriting ? 'none' : undefined }}>
+                     <select className="idp-mobile-part-picker" aria-label={tx('Chọn phần thi', 'Select exam part')} value={currentSectionIndex} onChange={event => { setCurrentSectionIndex(Number(event.target.value)); const el = document.getElementById('question-scroll-area'); if (el) el.scrollTop = 0; }}>
+                         {navGroups.map((group, index) => <option key={index} value={index}>{group.title}</option>)}
+                     </select>
                      {/* HÀNG NAVIGATOR: PASSAGE N + ô số (active) / "X of Y" (inactive) */}
                      <div style={{ display: 'flex', alignItems: 'center', flex: 1, overflowX: 'auto', padding: '0 20px', gap: 20, height: '100%' }}>
                          {navGroups.map((grp, gIdx) => {

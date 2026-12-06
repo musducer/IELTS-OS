@@ -1,5 +1,9 @@
 # IELTS OS
 
+### Exam room usability
+
+The pre-test screen labels Listening, Reading, Writing and Integrated from the declared exam type and displays IELTS scoring units. In the exam room, the candidate name is shown without the full email; preview exit stays on one line. At narrow widths, a visible Part selector provides keyboard access to every section while question navigation remains available. Daily attendance rewards are still claimed during exam preparation, but their nonessential popup is suppressed in the exam context.
+
 ### IELTS question counts
 
 For Listening/Reading/Integrated, the displayed total and passage ranges count **scoring units**, not stored question objects. A single `CHOICE_MULTIPLE` object with three distinct correct options represents three numbered IELTS questions and up to three raw-score points; the object and saved answer remain single. The student content API exposes `scoringUnitCount` for this question without exposing the answer key, so the real exam permits three selections and displays the same 40-question total as teacher preview and Exam Builder. `src/questionCounting.ts` is the frontend source for question weights, numbering, answered progress and multiple-selection partial credit. Legacy imported answer keys using letters remain supported. Quest question selection still uses object counts because it selects stored records; do not substitute scoring-unit counts into subset bounds without updating the matching server contract. Existing result scores/totals are not rewritten.

@@ -1,0 +1,14 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const source = fs.readFileSync(path.join(__dirname, '../src/examInstruction.ts'), 'utf8');
+const output = {exports: {}};
+new Function('module', 'exports', ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText)(output, output.exports);
+const {examInstructionLabel} = output.exports;
+assert.equal(examInstructionLabel('Listening'), 'Academic Listening Test');
+assert.equal(examInstructionLabel('Reading'), 'Academic Reading Test');
+assert.equal(examInstructionLabel('Writing'), 'Academic Writing Test');
+assert.equal(examInstructionLabel('Integrated'), 'Integrated Test');
+assert.equal(examInstructionLabel('Integrated Reading'), 'Integrated Test');
+assert.equal(examInstructionLabel('unknown'), 'IELTS Test');

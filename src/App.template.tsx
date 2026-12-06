@@ -29,6 +29,7 @@ import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
 import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
+import { examInstructionLabel } from "./examInstruction";
 import {
   fetchStudentBootstrap,
   studentRequest,
@@ -4210,6 +4211,8 @@ export default function IeltsSupremeOS() {
   const [keyEditingQuiz, setKeyEditingQuiz] = useState<Quiz | null>(null);
   const [activeExam, setActiveExam] = useState<Quiz | null>(null);
   const [pendingExamState, setPendingExamState] = useState<{quiz: Quiz, isPreview: boolean, isStudentTestUI: boolean} | null>(null);
+  const examContextRef = useRef(false);
+  examContextRef.current = Boolean(activeExam || pendingExamState);
   const [reviewLoadingId, setReviewLoadingId] = useState<string | null>(null);
   const [examLaunchLoadingId, setExamLaunchLoadingId] = useState<string | null>(null);
   const [confirmStartLoading, setConfirmStartLoading] = useState<boolean>(false);
@@ -5947,7 +5950,7 @@ export default function IeltsSupremeOS() {
                   } : s));
                   let msg = `DAILY ATTENDANCE: +${dailyPart} Coins\n Current streak: ${streak} days.`;
                   if (streakBonus > 0) msg += `\n 7-DAY STREAK BONUS: +${streakBonus} Coins!`;
-                  alert(msg);
+                  if (!examContextRef.current) alert(msg);
               }).catch((err: any) => {
                   if (!(err instanceof StudentApiError && err.status === 409)) {
                       setHasClaimedDaily(false);
@@ -5984,7 +5987,7 @@ export default function IeltsSupremeOS() {
           }
           newCoins += bonusCoins;
           dailyCoinOperation = makeCoinOperation(meLocal.id, bonusCoins, "DAILY_ATTENDANCE");
-          alert(msg);
+          if (!examContextRef.current) alert(msg);
       }
 
       if (shouldUpdate) {

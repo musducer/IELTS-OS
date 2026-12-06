@@ -23,7 +23,7 @@
                           <div style={{ width: 1, height: 24, background: 'rgba(255,255,255,0.2)', flexShrink: 0 }}></div>
                           <div>
                               <div style={{ fontWeight: 700, fontSize: 15, lineHeight: 1.3 }}>{q.title}</div>
-                              <div style={{ fontSize: 12, opacity: 0.6, marginTop: 2 }}>{isListeningExam ? 'Listening Test' : 'Academic Reading Test'} · {q.timeLimit} min · {(q.questions || []).length} questions</div>
+                              <div style={{ fontSize: 12, opacity: 0.6, marginTop: 2 }}>{examInstructionLabel(q.type)} · {q.timeLimit} min · {isWritingQuiz(q) ? normalizeWritingTasks(q).length : getQuizPointTotal(q)} questions</div>
                           </div>
                       </div>
 
