@@ -14,7 +14,7 @@ export const normalizeChoiceMultipleIndexes = (value: any): number[] => {
 export const getChoiceMultipleOutcome = (questions: any[], answers: Record<string, any> = {}) => {
   const correct = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(question?.correctAnswer))));
   const selected = Array.from(new Set(questions.flatMap(question => normalizeChoiceMultipleIndexes(answers?.[question?.id]))));
-  const total = Math.max(1, correct.length);
+  const total = Math.max(1, correct.length || questions.reduce((sum, question) => sum + getQuestionPointCount(question), 0));
   const selectedCorrectly = selected.filter(index => correct.includes(index));
   const selectedIncorrectly = selected.filter(index => !correct.includes(index));
   const missing = correct.filter(index => !selected.includes(index));
@@ -59,7 +59,11 @@ export const getQuestionSectionMap = (quiz: any): Map<string, number> => {
 };
 
 export const getQuestionPointCount = (question: any): number => {
-  if (question?.type !== 'CHOICE_MULTIPLE' || !Array.isArray(question.correctAnswer)) return 1;
+  if (question?.type !== 'CHOICE_MULTIPLE') return 1;
+  if (!Array.isArray(question.correctAnswer)) {
+    const publicWeight = Number(question.scoringUnitCount);
+    return Number.isSafeInteger(publicWeight) && publicWeight > 0 ? publicWeight : 1;
+  }
   const answers = question.correctAnswer.map(choiceIndex).filter((index: number | null): index is number => index !== null);
   return Math.max(1, new Set(answers).size);
 };

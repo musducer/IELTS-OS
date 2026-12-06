@@ -127,7 +127,8 @@ class StudentBootstrapTests(unittest.TestCase):
         database = _Database({
             'ielts_students/a': {'schemaVersion': 1, 'ownerUid': 'a', 'profile': {'id': 's-a'}, 'history': [], 'results': []},
             'ielts_workspace/trung_linh_data/quizzes/locked': {'id': 'locked', 'title': 'Locked', 'active': True,
-                'audience': 'ALL', 'passcode': '1234', 'questions': [{'id': 'q', 'text': 'PRIVATE PROMPT', 'correctAnswer': 'SECRET'}]},
+                'audience': 'ALL', 'passcode': '1234', 'questions': [{'id': 'q', 'type': 'CHOICE_MULTIPLE', 'text': 'PRIVATE PROMPT',
+                    'options': ['A', 'B', 'C', 'D', 'E'], 'correctAnswer': [1, 3, 4]}]},
         })
         with patch.object(index, '_verify_api_request_guard', return_value={'uid': 'a'}), patch.object(index, '_firebase_admin_firestore_client', return_value=database):
             with TestClient(index.app) as client:
@@ -141,7 +142,8 @@ class StudentBootstrapTests(unittest.TestCase):
         self.assertNotIn('PRIVATE PROMPT', denied.text)
         self.assertEqual(allowed.status_code, 200, allowed.text)
         self.assertIn('PRIVATE PROMPT', allowed.text)
-        self.assertNotIn('SECRET', allowed.text)
+        self.assertEqual(allowed.json()['questions'][0]['scoringUnitCount'], 3)
+        self.assertNotIn('correctAnswer', allowed.text)
 
 
 if __name__ == '__main__': unittest.main()

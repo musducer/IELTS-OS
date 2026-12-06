@@ -335,6 +335,8 @@ The number of starred lines must match the number requested by the instruction.
 
 For a single `CHOICE_MULTIPLE` question object, the parser stores the distinct starred answers in `correctAnswer` as option indexes. Each distinct correct option is one IELTS scoring unit: Choose TWO counts as two and Choose THREE counts as three, while the checkbox group stays one object. The import summary, student exam metadata and maximum raw score must use scoring units rather than the number of question objects. Legacy letter-valued keys remain readable; answer order and duplicate selections do not change the score.
 
+The student content API strips `correctAnswer` but adds server-derived `scoringUnitCount` to each `CHOICE_MULTIPLE` question. The exam UI uses this safe weight to cap checkbox selections and count progress after loading the published exam. Keep the count derived from the stored answer key on the server; never infer it from student selections.
+
 Adjacent multiple-selection records share a scoring group only within the same passage and option bank. Legacy exams with section arrays but no `passageIndex` on flat questions use the aligned section boundaries for counting and server scoring.
 
 The server's Live Arena heartbeat also reports answered and total scoring units, capped by each group's answer-key weight; duplicate selections do not inflate progress. Quest `node.questionCount` remains a stored-object slice limit and must not be converted to scoring units without a separate Quest selection change.

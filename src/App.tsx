@@ -29124,7 +29124,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                                             <span style={{opacity: .4}}>·</span>
                                                             <span><span style={{fontFamily: EB.fMono}}>{q.timeLimit}</span> {t('eb_minutes')}</span>
                                                             <span style={{opacity: .4}}>·</span>
-                                                            <span><span style={{fontFamily: EB.fMono}}>{(q.questions || []).length}</span> {t('eb_questions_short')}</span>
+                                                            <span><span style={{fontFamily: EB.fMono}}>{getQuizPointTotal(q)}</span> {t('eb_questions_short')}</span>
 
                                                             {builderSearch && q.folder && (
                                                                 <>

@@ -47,4 +47,13 @@ for (const [selected, expected] of [
 assert.equal(getChoiceMultipleOutcome([q], {choice: [0,1,2,3]}).score, 0); // Over selection.
 assert.equal(getQuestionPointCount(multi('legacy', ['B','D','E'])), 3);
 assert.equal(getChoiceMultipleOutcome([multi('legacy', ['B','D','E'])], {legacy: [1,3,4]}).score, 3);
+const publicMulti = {id: 'public', type: 'CHOICE_MULTIPLE', scoringUnitCount: 3, options: ['A','B','C','D','E']};
+const publicExam = [...Array.from({length: 37}, (_, index) => ({id: `public${index + 1}`, type: 'CHOICE'})), publicMulti];
+assert.equal(getQuestionPointCount(publicMulti), 3);
+assert.equal(countQuestionPoints(publicExam), 40);
+assert.equal(getQuizQuestionLabel(publicExam, publicMulti), '38-40');
+assert.equal(countAnsweredPoints(publicExam, {public: [1, 3]}), 2);
+assert.equal(countAnsweredPoints(publicExam, {public: [1, 3, 4]}), 3);
+assert.equal(getChoiceMultipleOutcome([publicMulti], {public: [1]}).total, 3);
+assert.equal(getChoiceMultipleOutcome([publicMulti], {public: [1, 1, 3]}).selected.length, 2);
 console.log('PASS IELTS scoring-unit count, numbering, progress and partial-credit cases');

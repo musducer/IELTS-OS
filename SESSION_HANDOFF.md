@@ -1,5 +1,9 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Published Choose THREE hotfix — 2026-12-06
+
+`CHOICE_MULTIPLE` trong đề thật được API lược `correctAnswer`; frontend trước đây suy số ô được chọn từ đáp án đã bị lược nên giới hạn Choose THREE thành một ô và đếm thiếu điểm tiến độ. `public_exam` hiện gửi `scoringUnitCount` tính từ đáp án lưu trên máy chủ, không gửi khóa đáp án. `questionCounting.ts` dùng giá trị này khi chỉ có dữ liệu công khai; Exam Builder hiển thị tổng scoring units qua `getQuizPointTotal`. Không đổi dữ liệu Firestore hay kết quả cũ. Kiểm thử: `tests/test_question_counting.cjs`, `tests/test_question_counting.py`, `tests/test_student_bootstrap.py`; cần ghi commit/deploy và smoke test sau khi phát hành.
+
 ## Multiple-selection scoring-unit release — 2026-12-05
 
 Commit `351a8d5` sửa đề Reading có 38 question objects nhưng 40 IELTS scoring units do một `CHOICE_MULTIPLE` Choose THREE. Parser giữ nguyên một object, metadata/bootstrap, Exam Builder/import summary, passage ranges, navigation/progress, server score/Live Arena và Review dùng số đơn vị chấm. Quest `node.questionCount` vẫn là giới hạn số object để chọn subset; không đổi schema hoặc chạy Firestore migration. Kiểm thử local: 62 Python tests, Node regression, TypeScript app/node checks, Vite build, `git diff --check` đều qua. Đã fast-forward/push `main` và deploy Vercel production `dpl_895Vqj8KqAs4G4cvLgET1vaX1pXv` (`READY`, alias `https://ieltsos.vercel.app`); GET `/` và `/api/health` qua. Chưa kiểm thử thủ công bằng tài khoản học viên và đề thật trên production; smoke test không chứng minh toàn bộ hành trình thi.

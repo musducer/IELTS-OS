@@ -6,9 +6,16 @@ from api.index import parse_docx_to_quiz
 from api.question_counting import scoring_unit_count, scoring_unit_weight
 from api.student_commands import _score
 from api.student_read_model import _quiz_category_breakdown, _quiz_question_count
+from api.student_read_model import public_exam
 
 
 class QuestionCountingTests(unittest.TestCase):
+    def test_public_exam_keeps_choose_three_limit_without_leaking_key(self):
+        quiz = {'id': 'test', 'questions': [{'id': 'multi', 'type': 'CHOICE_MULTIPLE',
+                'options': ['A', 'B', 'C', 'D', 'E'], 'correctAnswer': [1, 3, 4]}]}
+        safe = public_exam(quiz)
+        self.assertEqual(safe['questions'][0]['scoringUnitCount'], 3)
+        self.assertNotIn('correctAnswer', safe['questions'][0])
     def test_standard_forty_and_multiple_across_passages(self):
         ordinary = [{'type': 'BLANK', 'correctAnswer': 'yes'} for _ in range(40)]
         self.assertEqual(scoring_unit_count(ordinary), 40)

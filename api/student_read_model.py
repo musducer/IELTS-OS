@@ -21,7 +21,7 @@ PUBLIC_EXAM_FIELDS = {
     'recommendedMinutes', 'isPractice', 'runs', 'bold', 'italic', 'underline', 'alignment',
     'list_item', 'x', 'y', 'width', 'height', 'w', 'h', 'targetX', 'targetY', 'imageAspectRatio',
     'imageMode', 'boxes', 'blankIds', 'mode', 'image', 'url', 'questionNumber',
-    'mapSlots', 'diagramImageMode', 'diagramImageAspectRatio', 'diagramMaxWidth',
+    'mapSlots', 'scoringUnitCount', 'diagramImageMode', 'diagramImageAspectRatio', 'diagramMaxWidth',
     'diagramImageBounds', 'diagramBoxes', 'diagramTextBoxes', 'anchor', 'html',
 }
 
@@ -114,7 +114,12 @@ def public_exam(value):
     if not isinstance(value, dict):
         return value
     safe = {}
+    if value.get('type') == 'CHOICE_MULTIPLE' and 'correctAnswer' in value:
+        # Expose only the number of selectable scoring units, never the answer key.
+        safe['scoringUnitCount'] = scoring_unit_weight(value)
     for key, item in value.items():
+        if key == 'scoringUnitCount' and 'correctAnswer' in value:
+            continue
         if key not in PUBLIC_EXAM_FIELDS:
             continue
         if key in {'mapSlots', 'diagramBoxes'} and isinstance(item, dict):
