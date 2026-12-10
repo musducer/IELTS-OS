@@ -1,4 +1,18 @@
-# Remediation roadmap
+# Remediation roadmap — 11 December 2026
+
+The plan below is the current audit roadmap. The older roadmap retained farther down is historical and describes a previous Firestore authorization model; do not treat its SEC-01/SEC-02 as open without rechecking the active rules.
+
+| Order | Work | Acceptance / release guard |
+|---|---|---|
+| 1 — Localized fixes in this branch | UI-01, ED-01, PAR-01, CNT-01 | Python/Node/Playwright regression, type check and build; teacher save/reopen and student Flow-chart real-DOCX smoke tests in staging. |
+| 2 — Score and answer durability | SC-01 legacy IDs, DATA-03, UI-02 | Explicit `groupId` groups now score independently. Add stable IDs for new DOCX groups without altering legacy records; focused answer survives reload; static Flow-chart note stays editable after passage switch. No destructive migration. |
+| 3 — Security cutover | SEC-03, SEC-04, AUTH-03 | Emulator role matrix (anonymous, student A/B, unclaimed domain user, claimed teacher), deployed-rules comparison, client upload compatibility and rollback; forged game award rejected. |
+| 4 — Recovery and operations | REL-02, OPS-02 | Decide annotation recovery contract; preserve local notes; diagnose Edge incident without clearing work; verify restore and alerts. |
+| 5 — Broad acceptance | All modules in [full audit](FULL_SYSTEM_AUDIT.md) | Authenticated teacher/student workflows on staging, responsive and accessibility checks, real DOCX corpus comparison. |
+
+No production deployment, broad rules replacement, or destructive data migration is authorized by this audit. Each security change needs matching client behavior, role tests and rollback.
+
+## Historical plan (prior audit)
 
 Chỉ là kế hoạch có thể review, chưa sửa code/deploy. Mỗi phase cần staging acceptance trước rollout.
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-11 — Local full-system audit, chưa phát hành
+
+- Sửa trạng thái chưa lưu giả trong Exam Builder bằng so sánh nội dung chuẩn hóa và xác nhận revision; giữ các chỉnh sửa mới phát sinh khi đang lưu.
+- Tách vùng tô sáng qua nhiều ô Flow-chart thành các đoạn chữ hợp lệ, không bọc mũi tên hay ô nhập; thêm kiểm thử trình duyệt.
+- Chặn import `[CHOICE]` thiếu hoặc không khớp đáp án thay vì tự gán A; giữ `*A` hợp lệ.
+- Đồng bộ cách đếm và chấm hai nhóm `CHOICE_MULTIPLE` liền nhau có `groupId` khác nhau ở frontend và backend; sửa bộ đếm trong Exam Builder.
+- Báo cáo các rủi ro còn mở tại [findings register](docs/audit/FINDINGS_REGISTER.md); chưa deploy hoặc sửa dữ liệu production.
+
 Lịch sử và ghi chú triển khai được chuyển từ README cũ. Các mục có ngày được xếp mới nhất trước; không gán thêm phiên bản hoặc ngày cho các mục thiếu dữ liệu. Nội dung gốc được giữ để tra cứu, bao gồm các mô tả/giới hạn từng được công bố; chúng không xác nhận trạng thái production hiện tại.
 
 Hướng dẫn hiện hành, kiến trúc và các quy tắc còn hiệu lực nằm trong [README.md](README.md), [AGENTS.md](AGENTS.md), [SESSION_HANDOFF.md](SESSION_HANDOFF.md) và [DOCX_FORMATTER_PLAYBOOK.md](DOCX_FORMATTER_PLAYBOOK.md). Khi có khác biệt, đối chiếu source/config. Đặc biệt không dùng các mô tả cũ về ownership Firestore, allow-list hay giới hạn transcription làm hợp đồng hiện tại.

@@ -30,6 +30,8 @@ import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafe
 import { migrateCatalogTransaction } from "./catalogMigration";
 import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
 import { examInstructionLabel } from "./examInstruction";
+import { examEditorContentJson, reconcileExamEditorSave } from "./examEditorState";
+import { markEligibleSelection } from "./selectionHighlight";
 import {
   fetchStudentBootstrap,
   studentRequest,
@@ -1869,6 +1871,9 @@ const normalizeQuizManualExplanations = (quiz: any) => {
     : quiz.sections;
   return { ...quiz, questions, sections };
 };
+
+const comparableExamEditorJson = (quiz: any): string => examEditorContentJson(quiz, value =>
+  withDeliveryMode(normalizeQuizManualExplanations(value), getDeliveryMode(value)));
 
 const stripQuestionExplanationFields = (question: any) => {
   if (!question) return question;
@@ -3946,6 +3951,7 @@ export default function IeltsSupremeOS() {
   const [realExamAudioMenuOpen, setRealExamAudioMenuOpen] = useState(false);
   const [realExamFullscreenBlocked, setRealExamFullscreenBlocked] = useState(false);
   const [examBuilderSaveState, setExamBuilderSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const examBuilderSaveInFlightRef = useRef(false);
   const [examSkillTab, setExamSkillTab] = useState<"Listening" | "Reading" | "Writing">("Listening");
   const [studentExamSkillTab, setStudentExamSkillTab] = useState<TaxonomySkill>("Listening");
   const [studentSelectedVolBySkill, setStudentSelectedVolBySkill] = useState<Record<string, string>>({});
@@ -4725,7 +4731,7 @@ export default function IeltsSupremeOS() {
       return endAnswerDrag;
   }, [activeExam?.id, currentSectionIndex]);
         const [examCurrentQId, setExamCurrentQId] = useState<string>("");
-        const [selectionMenu, setSelectionMenu] = useState<{x: number, y: number, range: Range, container: HTMLElement} | null>(null);
+        const [selectionMenu, setSelectionMenu] = useState<{x: number, y: number, range: Range, container: HTMLElement, containers?: HTMLElement[]} | null>(null);
   const [noteInputMenu, setNoteInputMenu] = useState<{x: number, y: number, range?: Range, container: HTMLElement, existingNode?: HTMLElement, text: string} | null>(null);
   const [highlightDeleteMenu, setHighlightDeleteMenu] = useState<{x: number, y: number, node: HTMLElement, container: HTMLElement} | null>(null);
   // PANEL NOTES (chuẩn Inspera): mở bằng nút ✎ trên top bar; notesTick ép quét lại DOM notes sau mỗi sửa/xóa.
@@ -5045,8 +5051,7 @@ export default function IeltsSupremeOS() {
       setExamEditorDirty(false);
       return;
     }
-    const { _activePassageTab, ...comparable } = editingQuiz as any;
-    const json = JSON.stringify(comparable);
+    const json = comparableExamEditorJson(editingQuiz);
     if (!editingQuizBaselineRef.current || editingQuizBaselineRef.current.id !== editingQuiz.id) {
       editingQuizBaselineRef.current = { id: editingQuiz.id, json };
       setExamEditorDirty(false);
@@ -9335,98 +9340,13 @@ const applyWorkspaceSnapshot = (snap: any) => {
                   if (rects.length > 0) rect = rects[0];
               }
 
-              // 2. DO TIM VUNG LAM BAI HOP LE (BAO VE CHONG QUET RA NGOAI LE)
-              let container: HTMLElement | null = null;
-              let node: Node | null = range.commonAncestorContainer;
-              while (node && node !== document.body) {
-                  if (node.nodeType === 1 && (node as HTMLElement).classList.contains('highlightable-content')) {
-                      container = node as HTMLElement; break;
-                  }
-                  node = node.parentNode;
-              }
-
-              if (!container) {
-                  sel.removeAllRanges(); // Quet bay ra ngoai le -> Xoa vung chon
-                  return;
-              }
-
-              // 3. CHUAN HOA DIEM DAU / DIEM CUOI (CHONG MAT CHU)
-              let startNode = range.startContainer; let startOffset = range.startOffset;
-              if (startNode.nodeType === 1) {
-                  startNode = startNode.childNodes[Math.min(startOffset, Math.max(0, startNode.childNodes.length - 1))] || startNode;
-                  startOffset = 0;
-                  while (startNode.nodeType === 1 && startNode.firstChild) startNode = startNode.firstChild;
-              }
-
-              let endNode = range.endContainer; let endOffset = range.endOffset;
-              if (endNode.nodeType === 1) {
-                  endNode = endNode.childNodes[Math.max(0, endOffset - 1)] || endNode;
-                  while (endNode.nodeType === 1 && endNode.lastChild) endNode = endNode.lastChild;
-                  endOffset = endNode.nodeType === 3 ? (endNode.textContent?.length || 0) : 0;
-              }
-
-              // KHÔNG snap tròn từ nữa: highlight/note đúng CHÍNH XÁC đoạn thí sinh quét, không tự ý bao trọn từ.
+              // Preserve the exact text range while leaving React-managed controls and chart nodes in place.
               clearTempSelection();
-
-              // 4. GOM TOAN BO CHU VAO MANG
-              const nodesToWrap: Text[] = [];
-              if (startNode === endNode && startNode.nodeType === 3) {
-                  nodesToWrap.push(startNode as Text);
-              } else {
-                  const tw = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT, null);
-                  let curr = tw.nextNode();
-                  let inRange = false;
-                  while (curr) {
-                      if (curr === startNode) inRange = true;
-                      if (inRange && curr.textContent && curr.textContent.trim().length > 0) nodesToWrap.push(curr as Text);
-                      if (curr === endNode) break;
-                      curr = tw.nextNode();
-                  }
-
-                  if (nodesToWrap.length === 0) {
-                      const tw2 = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT, null);
-                      let n = tw2.nextNode();
-                      while (n) {
-                          if (range.intersectsNode(n) && n.textContent && n.textContent.trim().length > 0) nodesToWrap.push(n as Text);
-                          n = tw2.nextNode();
-                      }
-                  }
-              }
-
-              // 5. RUT LOI NATIVE SELECTION (BOP CHET MENU EDGE/CHROME/SAMSUNG NGAY LAP TUC)
+              const containers = markEligibleSelection(range);
               sel.removeAllRanges();
-
-              // 6. XU LY DOM DE TAO VUNG XANH FAKE MUOT MA
-              if (nodesToWrap.length > 0) {
-                  nodesToWrap.forEach(n => {
-                      let textNode = n;
-                      const isStart = n === startNode;
-                      const isEnd = n === endNode;
-
-                      if (isStart && isEnd) {
-                          const splitLen = endOffset - startOffset;
-                          if (splitLen > 0 && startOffset < textNode.length) {
-                              const mid = textNode.splitText(startOffset);
-                              if (splitLen < mid.length) mid.splitText(splitLen);
-                              textNode = mid;
-                          }
-                      } else if (isStart) {
-                          if (startOffset < textNode.length) textNode = textNode.splitText(startOffset);
-                      } else if (isEnd) {
-                          if (endOffset > 0 && endOffset < textNode.length) textNode.splitText(endOffset);
-                      }
-
-                      const parent = textNode.parentNode as HTMLElement;
-                      if (parent && !parent.classList?.contains('idp-temp-selection')) {
-                          const span = document.createElement("span");
-                          span.className = 'idp-temp-selection';
-                          parent.insertBefore(span, textNode);
-                          span.appendChild(textNode);
-                      }
-                  });
-
-                  // 7. HIEN THI POPUP O VI TRI CHINH GIUA AN TOAN
-                  setSelectionMenu({ x: rect.left + rect.width / 2, y: rect.top - 10, container, range: null as any });
+              if (containers.length > 0) {
+                  setSelectionMenu({ x: rect.left + rect.width / 2, y: rect.top - 10,
+                      container: containers[0], containers, range: null as any });
               }
 
           } catch (e) {
@@ -9601,17 +9521,17 @@ const applyWorkspaceSnapshot = (snap: any) => {
       const targetMenu = selectionMenu || noteInputMenu;
       if (!targetMenu) return;
       const { container } = targetMenu;
-
-      const temps = container.querySelectorAll('.idp-temp-selection');
-      if (temps.length > 0) {
-          applySelectionAnnotation(container, type, noteText ?? '');
-
-          const field = container.getAttribute('data-field'); const qId = container.getAttribute('data-qid'); const optIndex = container.getAttribute('data-optindex');
-          if (field && activeExam) {
-              const cleanHTML = serializeHighlightHTML(container);
-              setActiveExam(prev => syncHighlightState(prev, field, qId || "", cleanHTML, optIndex));
-          }
-      }
+      const containers = selectionMenu?.containers || [container];
+      const updates: Array<{ field: string; qId: string; optIndex: string | null; html: string }> = [];
+      containers.forEach(target => {
+          if (!target.querySelector('.idp-temp-selection')) return;
+          applySelectionAnnotation(target, type, noteText ?? '');
+          const field = target.getAttribute('data-field');
+          if (field && activeExam) updates.push({ field, qId: target.getAttribute('data-qid') || '',
+              optIndex: target.getAttribute('data-optindex'), html: serializeHighlightHTML(target) });
+      });
+      if (updates.length) setActiveExam(prev => updates.reduce((exam, update) =>
+          syncHighlightState(exam, update.field, update.qId, update.html, update.optIndex), prev));
 
       setSelectionMenu(null); setNoteInputMenu(null);
   };
@@ -11195,11 +11115,27 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
           if (existingIndex !== -1) updated[existingIndex] = persisted;
           else updated.unshift(persisted);
           setQuizCatalogState(updated);
-          editingQuizBaselineRef.current = null;
-          setExamEditorDirty(false);
-          setExamBuilderSaveState("saved");
-          setEditingQuiz(null);
-          localStorage.removeItem('ielts_exam_draft');
+          const latest = editingQuizRef.current;
+          if (latest?.id === persisted.id) {
+              const reconciled = reconcileExamEditorSave(qz, persisted, latest, comparableExamEditorJson);
+              if (reconciled.dirty) {
+                  editingQuizBaselineRef.current = { id: persisted.id, json: comparableExamEditorJson(persisted) };
+                  editingQuizRef.current = reconciled.draft;
+                  setEditingQuiz(prev => prev?.id === persisted.id
+                      ? reconcileExamEditorSave(qz, persisted, prev, comparableExamEditorJson).draft
+                      : prev);
+                  setExamEditorDirty(true);
+                  setExamBuilderSaveState("idle");
+              } else {
+                  editingQuizBaselineRef.current = null;
+                  setExamEditorDirty(false);
+                  setExamBuilderSaveState("saved");
+                  setEditingQuiz(null);
+                  localStorage.removeItem('ielts_exam_draft');
+              }
+          } else {
+              setExamBuilderSaveState("idle");
+          }
           showSaveToast(tx(`Đã lưu và đồng bộ đề "${qz.title}" thành công!`, `Exam "${qz.title}" saved and synced successfully!`), "success");
           return true;
           } catch (error: any) {
@@ -27392,7 +27328,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
 
             // CHỮA BỆNH STALE CLOSURE: Hàm LƯU BẤT TỬ
             const handleForceSave = async () => {
-                if (examBuilderSaveState === "saving") return;
+                if (examBuilderSaveInFlightRef.current) return;
                 const currentLatestQuiz: any = editingQuizRef.current;
                 if (!currentLatestQuiz) return;
                 const quizForSave = withDeliveryMode(normalizeQuizManualExplanations(JSON.parse(JSON.stringify(currentLatestQuiz))), getDeliveryMode(currentLatestQuiz));
@@ -27403,28 +27339,36 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                         return;
                     }
                 }
+                examBuilderSaveInFlightRef.current = true;
                 setExamBuilderSaveState("saving");
-                let saved = true;
                 try {
                     const persisted = await persistQuizWithRevision(quizForSave as Quiz);
                     const idx = quizzesRef.current.findIndex((q: any) => q.id === persisted.id);
                     const nx = [...quizzesRef.current];
                     if (idx > -1) nx[idx] = persisted;
                     else nx.unshift(persisted);
-                    editingQuizRef.current = { ...currentLatestQuiz, revision: persisted.revision, updatedAt: persisted.updatedAt };
-                    setEditingQuiz((prev: any) => prev ? { ...prev, revision: persisted.revision, updatedAt: persisted.updatedAt } : persisted);
                     setQuizCatalogState(nx);
-                    setExamBuilderSaveState("saved");
-                    const { _activePassageTab, ...comparable } = persisted as any;
-                    editingQuizBaselineRef.current = { id: persisted.id, json: JSON.stringify(comparable) };
-                    setExamEditorDirty(false);
+                    if (editingQuizRef.current?.id === persisted.id) {
+                        const reconciled = reconcileExamEditorSave(quizForSave, persisted, editingQuizRef.current, comparableExamEditorJson);
+                        editingQuizRef.current = reconciled.draft;
+                        setEditingQuiz((prev: any) => prev?.id === persisted.id
+                            ? reconcileExamEditorSave(quizForSave, persisted, prev, comparableExamEditorJson).draft
+                            : prev);
+                        editingQuizBaselineRef.current = { id: persisted.id, json: comparableExamEditorJson(persisted) };
+                        setExamEditorDirty(reconciled.dirty);
+                        setExamBuilderSaveState(reconciled.dirty ? "idle" : "saved");
+                    } else {
+                        setExamBuilderSaveState("idle");
+                    }
                     showSaveToast(tx(`Đã lưu và đồng bộ đề "${persisted.title}" thành công!`, `Exam "${persisted.title}" saved and synced successfully!`), "success");
                 } catch (error: any) {
-                    saved = true;
-                    setExamBuilderSaveState("error");
-                    alert(String(error?.message || error).includes('QUIZ_REVISION_CONFLICT') ? 'The assessment changed elsewhere. Reload before saving.' : 'Could not save this assessment.');
+                    if (editingQuizRef.current?.id === currentLatestQuiz.id) {
+                        setExamBuilderSaveState("error");
+                        alert(String(error?.message || error).includes('QUIZ_REVISION_CONFLICT') ? 'The assessment changed elsewhere. Reload before saving.' : 'Could not save this assessment.');
+                    }
+                } finally {
+                    examBuilderSaveInFlightRef.current = false;
                 }
-                if (!saved) alert(tx("Chưa thể đồng bộ đề lên máy chủ. Bản trên máy này được giữ lại để thử lại.", "Could not sync quiz to server. Local draft kept to retry."));
             };
 
             // ===== MANUSCRIPT DESIGN TOKENS (đại tu giao diện sửa đề) =====
@@ -27735,7 +27679,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
 
                             {/* TIÊU ĐỀ ĐỀ THI — Fraunces serif, gõ thẳng trên giấy */}
                             <div style={{marginBottom: 30}}>
-                                <div style={{...ebEyebrow, marginBottom: 10}}>{editingQuiz.type} <span style={{opacity: .4}}>·</span> {(editingQuiz.questions || []).length} {t('eb_questions_unit')}</div>
+                                <div style={{...ebEyebrow, marginBottom: 10}}>{editingQuiz.type} <span style={{opacity: .4}}>·</span> {getQuizPointTotal(editingQuiz)} {t('eb_questions_unit')}</div>
                                 <input value={editingQuiz.title} onChange={(e)=>setEditingQuiz((prev: any)=>prev?{...prev, title:e.target.value}:prev)} placeholder={t('eb_title_ph')} style={{width: '100%', fontFamily: EB.fDisplay, fontSize: 38, fontWeight: 600, color: EB.ink, border: 'none', background: 'transparent', outline: 'none', padding: 0, letterSpacing: '-0.02em', lineHeight: 1.1, boxShadow: 'none'}} />
                                 <div style={{height: 2, width: 56, background: EB.accent, borderRadius: 2, marginTop: 18}} />
                             </div>

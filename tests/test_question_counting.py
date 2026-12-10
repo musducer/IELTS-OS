@@ -3,7 +3,7 @@ import unittest
 import docx
 
 from api.index import parse_docx_to_quiz
-from api.question_counting import scoring_unit_count, scoring_unit_weight
+from api.question_counting import answered_scoring_unit_count, scoring_unit_count, scoring_unit_weight
 from api.student_commands import _score
 from api.student_read_model import _quiz_category_breakdown, _quiz_question_count
 from api.student_read_model import public_exam
@@ -44,6 +44,31 @@ class QuestionCountingTests(unittest.TestCase):
         ]
         self.assertEqual(scoring_unit_count(questions), 3)
         self.assertEqual(scoring_unit_count(questions[:2]), 2)
+
+    def test_distinct_adjacent_multiple_groups_do_not_merge(self):
+        options = ['A', 'B', 'C', 'D']
+        questions = [
+            {'id': 'first', 'type': 'CHOICE_MULTIPLE', 'groupId': 'group-1',
+             'passageIndex': 0, 'options': options, 'correctAnswer': ['A', 'B']},
+            {'id': 'second', 'type': 'CHOICE_MULTIPLE', 'groupId': 'group-2',
+             'passageIndex': 0, 'options': options, 'correctAnswer': ['A', 'C']},
+        ]
+        answers = {'first': ['A', 'B'], 'second': ['A', 'C']}
+        self.assertEqual(scoring_unit_count(questions), 4)
+        self.assertEqual(answered_scoring_unit_count(questions, answers), 4)
+        self.assertEqual(_score({'questions': questions}, answers), (4, 4, 0))
+        self.assertEqual(_score({'questions': questions}, {'first': ['A', 'B']}), (2, 4, 2))
+
+    def test_explicit_shared_group_and_legacy_records_still_merge(self):
+        options = ['A', 'B', 'C']
+        questions = [
+            {'id': 'first', 'type': 'CHOICE_MULTIPLE', 'groupId': 'shared',
+             'options': options, 'correctAnswer': ['A']},
+            {'id': 'second', 'type': 'CHOICE_MULTIPLE', 'groupId': 'shared',
+             'options': options, 'correctAnswer': ['C']},
+        ]
+        self.assertEqual(scoring_unit_count(questions), 2)
+        self.assertEqual(_score({'questions': questions}, {'first': ['A'], 'second': ['C']}), (2, 2, 0))
 
     def test_legacy_letter_keys_count_and_score_partial_credit(self):
         question = {'id': 'multi', 'type': 'CHOICE_MULTIPLE', 'options': ['A. one', 'B. two', 'C. three', 'D. four', 'E. five'],

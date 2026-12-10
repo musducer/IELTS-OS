@@ -100,7 +100,7 @@
 
             // CHỮA BỆNH STALE CLOSURE: Hàm LƯU BẤT TỬ
             const handleForceSave = async () => {
-                if (examBuilderSaveState === "saving") return;
+                if (examBuilderSaveInFlightRef.current) return;
                 const currentLatestQuiz: any = editingQuizRef.current;
                 if (!currentLatestQuiz) return;
                 const quizForSave = withDeliveryMode(normalizeQuizManualExplanations(JSON.parse(JSON.stringify(currentLatestQuiz))), getDeliveryMode(currentLatestQuiz));
@@ -111,28 +111,36 @@
                         return;
                     }
                 }
+                examBuilderSaveInFlightRef.current = true;
                 setExamBuilderSaveState("saving");
-                let saved = true;
                 try {
                     const persisted = await persistQuizWithRevision(quizForSave as Quiz);
                     const idx = quizzesRef.current.findIndex((q: any) => q.id === persisted.id);
                     const nx = [...quizzesRef.current];
                     if (idx > -1) nx[idx] = persisted;
                     else nx.unshift(persisted);
-                    editingQuizRef.current = { ...currentLatestQuiz, revision: persisted.revision, updatedAt: persisted.updatedAt };
-                    setEditingQuiz((prev: any) => prev ? { ...prev, revision: persisted.revision, updatedAt: persisted.updatedAt } : persisted);
                     setQuizCatalogState(nx);
-                    setExamBuilderSaveState("saved");
-                    const { _activePassageTab, ...comparable } = persisted as any;
-                    editingQuizBaselineRef.current = { id: persisted.id, json: JSON.stringify(comparable) };
-                    setExamEditorDirty(false);
+                    if (editingQuizRef.current?.id === persisted.id) {
+                        const reconciled = reconcileExamEditorSave(quizForSave, persisted, editingQuizRef.current, comparableExamEditorJson);
+                        editingQuizRef.current = reconciled.draft;
+                        setEditingQuiz((prev: any) => prev?.id === persisted.id
+                            ? reconcileExamEditorSave(quizForSave, persisted, prev, comparableExamEditorJson).draft
+                            : prev);
+                        editingQuizBaselineRef.current = { id: persisted.id, json: comparableExamEditorJson(persisted) };
+                        setExamEditorDirty(reconciled.dirty);
+                        setExamBuilderSaveState(reconciled.dirty ? "idle" : "saved");
+                    } else {
+                        setExamBuilderSaveState("idle");
+                    }
                     showSaveToast(tx(`Đã lưu và đồng bộ đề "${persisted.title}" thành công!`, `Exam "${persisted.title}" saved and synced successfully!`), "success");
                 } catch (error: any) {
-                    saved = true;
-                    setExamBuilderSaveState("error");
-                    alert(String(error?.message || error).includes('QUIZ_REVISION_CONFLICT') ? 'The assessment changed elsewhere. Reload before saving.' : 'Could not save this assessment.');
+                    if (editingQuizRef.current?.id === currentLatestQuiz.id) {
+                        setExamBuilderSaveState("error");
+                        alert(String(error?.message || error).includes('QUIZ_REVISION_CONFLICT') ? 'The assessment changed elsewhere. Reload before saving.' : 'Could not save this assessment.');
+                    }
+                } finally {
+                    examBuilderSaveInFlightRef.current = false;
                 }
-                if (!saved) alert(tx("Chưa thể đồng bộ đề lên máy chủ. Bản trên máy này được giữ lại để thử lại.", "Could not sync quiz to server. Local draft kept to retry."));
             };
 
             // ===== MANUSCRIPT DESIGN TOKENS (đại tu giao diện sửa đề) =====
@@ -443,7 +451,7 @@
 
                             {/* TIÊU ĐỀ ĐỀ THI — Fraunces serif, gõ thẳng trên giấy */}
                             <div style={{marginBottom: 30}}>
-                                <div style={{...ebEyebrow, marginBottom: 10}}>{editingQuiz.type} <span style={{opacity: .4}}>·</span> {(editingQuiz.questions || []).length} {t('eb_questions_unit')}</div>
+                                <div style={{...ebEyebrow, marginBottom: 10}}>{editingQuiz.type} <span style={{opacity: .4}}>·</span> {getQuizPointTotal(editingQuiz)} {t('eb_questions_unit')}</div>
                                 <input value={editingQuiz.title} onChange={(e)=>setEditingQuiz((prev: any)=>prev?{...prev, title:e.target.value}:prev)} placeholder={t('eb_title_ph')} style={{width: '100%', fontFamily: EB.fDisplay, fontSize: 38, fontWeight: 600, color: EB.ink, border: 'none', background: 'transparent', outline: 'none', padding: 0, letterSpacing: '-0.02em', lineHeight: 1.1, boxShadow: 'none'}} />
                                 <div style={{height: 2, width: 56, background: EB.accent, borderRadius: 2, marginTop: 18}} />
                             </div>

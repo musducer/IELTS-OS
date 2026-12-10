@@ -1,0 +1,25 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const source = fs.readFileSync(path.join(__dirname, '../src/examEditorState.ts'), 'utf8');
+const output = {exports: {}};
+new Function('module', 'exports', ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS}}).outputText)(output, output.exports);
+const {examEditorContentJson, reconcileExamEditorSave} = output.exports;
+const normalize = quiz => ({...quiz, deliveryMode: quiz.deliveryMode || 'exam', examPolicy: quiz.examPolicy || {strict: true}});
+const comparable = quiz => examEditorContentJson(quiz, normalize);
+const legacy = {id: 'q1', title: 'Reading', revision: 1};
+const submitted = normalize({...legacy, title: 'Updated'});
+const persisted = {...submitted, revision: 2, updatedAt: 123};
+assert.equal(comparable({...persisted, _showSettings: true}), comparable({...submitted, _activePassageTab: 2}));
+assert.equal(comparable({id: 'q1', title: 'Reading', questions: [{id: 'a', text: 'Text'}]}),
+  comparable({questions: [{text: 'Text', id: 'a'}], title: 'Reading', id: 'q1'}));
+const clean = reconcileExamEditorSave(submitted, persisted, {...legacy, title: 'Updated', _showSettings: true}, comparable);
+assert.equal(clean.dirty, false);
+assert.equal(clean.draft.title, 'Updated');
+assert.equal(clean.draft.revision, 2);
+const newer = reconcileExamEditorSave(submitted, persisted, {...legacy, title: 'Newer edit'}, comparable);
+assert.equal(newer.dirty, true);
+assert.equal(newer.draft.title, 'Newer edit');
+assert.equal(newer.draft.revision, 2);
+console.log('PASS Exam Builder semantic dirty state and save reconciliation');

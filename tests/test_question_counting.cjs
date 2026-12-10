@@ -35,6 +35,13 @@ assert.equal(countQuestionPoints(sameBankAcrossPassages, sectionById), 2);
 assert.equal(countAnsweredPoints(sameBankAcrossPassages, {p1last: [1], p2first: [3]}, sectionById), 2);
 const duplicateLegacyGroup = [multi('old1', [1]), multi('old2', [1])];
 assert.equal(countQuestionPoints(duplicateLegacyGroup), getChoiceMultipleOutcome(duplicateLegacyGroup).total);
+const distinctGroups = [
+  {...multi('group1', [0, 1]), groupId: 'first', passageIndex: 0},
+  {...multi('group2', [0, 2]), groupId: 'second', passageIndex: 0},
+];
+assert.equal(getQuizScoringGroups(distinctGroups).length, 2);
+assert.equal(countQuestionPoints(distinctGroups), 4);
+assert.equal(countAnsweredPoints(distinctGroups, {group1: [0, 1], group2: [0, 2]}), 4);
 
 const q = multi('choice', [1, 3, 4]);
 for (const [selected, expected] of [

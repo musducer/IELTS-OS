@@ -46,6 +46,19 @@ def scoring_unit_weight(question):
     return max(1, _authoritative_answer_count(question))
 
 
+def same_choice_multiple_group(question, next_question):
+    """Keep legacy shared-bank records together, but honor explicit group boundaries."""
+    if (not isinstance(question, dict) or not isinstance(next_question, dict)
+            or question.get('type') != 'CHOICE_MULTIPLE'
+            or next_question.get('type') != 'CHOICE_MULTIPLE'
+            or (next_question.get('options') or []) != (question.get('options') or [])
+            or next_question.get('passageIndex') != question.get('passageIndex')):
+        return False
+    group_id = question.get('groupId')
+    next_group_id = next_question.get('groupId')
+    return not (group_id or next_group_id) or bool(group_id and group_id == next_group_id)
+
+
 def scoring_unit_count(questions):
     """Match the scorer's adjacent shared-bank multiple-selection grouping."""
     if not isinstance(questions, list):
@@ -61,9 +74,7 @@ def scoring_unit_count(questions):
         answers = choice_option_indexes(question.get('correctAnswer'), question.get('options'))
         while index < len(questions):
             next_question = questions[index]
-            if (not isinstance(next_question, dict) or next_question.get('type') != 'CHOICE_MULTIPLE'
-                    or (next_question.get('options') or []) != (question.get('options') or [])
-                    or next_question.get('passageIndex') != question.get('passageIndex')):
+            if not same_choice_multiple_group(question, next_question):
                 break
             answers.update(choice_option_indexes(next_question.get('correctAnswer'), next_question.get('options')))
             group.append(next_question)
@@ -89,9 +100,7 @@ def answered_scoring_unit_count(questions, answers):
         group = [question]
         while index < len(questions):
             next_question = questions[index]
-            if (not isinstance(next_question, dict) or next_question.get('type') != 'CHOICE_MULTIPLE'
-                    or (next_question.get('options') or []) != (question.get('options') or [])
-                    or next_question.get('passageIndex') != question.get('passageIndex')):
+            if not same_choice_multiple_group(question, next_question):
                 break
             group.append(next_question)
             index += 1

@@ -12,9 +12,9 @@ import json
 import re
 import time
 try:
-    from api.question_counting import choice_option_indexes, scoring_questions_with_section_boundaries
+    from api.question_counting import choice_option_indexes, same_choice_multiple_group, scoring_questions_with_section_boundaries
 except ImportError:
-    from question_counting import choice_option_indexes, scoring_questions_with_section_boundaries
+    from question_counting import choice_option_indexes, same_choice_multiple_group, scoring_questions_with_section_boundaries
 
 
 class StudentCommandError(Exception):
@@ -475,10 +475,7 @@ def _score(private, answers):
             group = [question]
             while index < len(questions):
                 next_question = questions[index]
-                if (not isinstance(next_question, dict) or
-                        str(next_question.get('type') or '').upper() != 'CHOICE_MULTIPLE' or
-                        (next_question.get('options') or []) != (question.get('options') or []) or
-                        next_question.get('passageIndex') != question.get('passageIndex')):
+                if not same_choice_multiple_group(question, next_question):
                     break
                 next_id = str(next_question.get('id') or '')
                 if not next_id or next_id in seen or 'correctAnswer' not in next_question:

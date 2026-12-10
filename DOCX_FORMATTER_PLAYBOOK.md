@@ -1,5 +1,9 @@
 # IELTS OS: DOCX Formatter Playbook
 
+## `[CHOICE]` answer-key validation — 2026-12-11
+
+Every `[CHOICE]` question must mark a correct option that exists in its option list, such as `*A`. A missing key or an unmatched marker such as `*Z` is an import validation error naming the question number; the parser no longer silently grades it as A. A valid `*A` still maps to zero-based option index `0`. See `tests/test_docx_choice_key_validation.py`.
+
 ## Student data API checkpoint — 2026-11-30
 
 Nhánh `security/uid-boundary` đã nối đầy đủ các route UID-scoped trong `api/index.py` (kèm `PUT` trong CORS `allow_methods` và middleware `teacher_only` cho `/api/teacher/*`):

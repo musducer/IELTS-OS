@@ -1,5 +1,6 @@
 """Shared native drag interaction/geometry regression. Requires Vite on port 5173."""
 from pathlib import Path
+import os
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,7 +9,7 @@ active = (ROOT / 'src/components_split/ACTIVE_EXAM.txt').read_text(encoding='utf
 css = '\n'.join(l.strip() for l in active.splitlines() if l.strip().startswith(('.idp-sentence-ending', '.idp-dropzone {'))) + '\n' + css
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
+    browser = p.chromium.launch(headless=True, channel=os.environ.get('PLAYWRIGHT_BROWSER_CHANNEL') or None)
     page = browser.new_page(viewport={'width': 1100, 'height': 900})
     page.route('**/drag-test', lambda route: route.fulfill(content_type='text/html', body='<!doctype html><html><head></head><body></body></html>'))
     page.goto('http://127.0.0.1:5173/drag-test', wait_until='networkidle')

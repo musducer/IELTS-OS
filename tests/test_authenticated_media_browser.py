@@ -1,9 +1,10 @@
 """Synthetic PDF image-proxy integration; Vite on 5173, no Firebase/remote media."""
 from playwright.sync_api import sync_playwright
+import os
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
+    browser = p.chromium.launch(headless=True, channel=os.environ.get('PLAYWRIGHT_BROWSER_CHANNEL') or None)
     page = browser.new_page()
     page.route('**/media-auth-test', lambda route: route.fulfill(content_type='text/html', body='''<html><body><script type="module">
       import RefreshRuntime from '/@react-refresh';

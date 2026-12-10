@@ -1,5 +1,6 @@
 """Run with a Vite server on 5173: python tests/test_annotation_layers_browser.py."""
 from pathlib import Path
+import os
 import re
 import tempfile
 from playwright.sync_api import sync_playwright
@@ -14,7 +15,7 @@ assert len(icons) == 2
 css += '\n' + '\n'.join(line.strip() for line in source.splitlines() if line.strip().startswith(('.idp-popup-', '.idp-highlight-delete-menu')))
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
+    browser = p.chromium.launch(headless=True, channel=os.environ.get('PLAYWRIGHT_BROWSER_CHANNEL') or None)
     page = browser.new_page(viewport={'width': 1000, 'height': 700})
     page.route('**/annotation-test', lambda route: route.fulfill(content_type='text/html', body='<!doctype html><html><head></head><body></body></html>'))
     page.goto('http://127.0.0.1:5173/annotation-test', wait_until='networkidle')

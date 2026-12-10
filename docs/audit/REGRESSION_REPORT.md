@@ -1,0 +1,22 @@
+# Regression report — 11 December 2026
+
+## Baseline
+
+Clean `main` at `e494020`. Python discovery ran 289 tests: 286 passed, three browser modules failed only because bundled Playwright Chromium headless was absent. Existing Node `.cjs` tests, TypeScript and Vite build passed.
+
+## Audit branch
+
+| Check | Status | Limit |
+|---|---|---|
+| `tests/test_exam_editor_state.cjs` | PASS | Legacy defaults, settings, save acknowledgement, newer edit. |
+| `tests/test_flowchart_selection_browser.py` using Edge | PASS | Two regions, arrow/input identity and order, answer preservation, highlight restoration. |
+| DOCX `[CHOICE]` parser regression | PASS | 30 related Python parser/import tests; invalid key rejected and valid A retained. |
+| Full Python suite | PASS: 291 tests | `PLAYWRIGHT_BROWSER_CHANNEL=msedge`; browser fixtures included. |
+| Full Node suite | PASS: 9 suites | Includes frontend scoring, editor state, offline replay and workspace safety. |
+| `compile_app.py` and TypeScript | PASS | Generated `src/App.tsx` from template; `tsc --noEmit --incremental false`. |
+| Vite production build | PASS: 85 modules | Generated app compiled; existing large-chunk warning remains (main JS about 1.998 MB). |
+| Firebase emulator and staging E2E | NOT RUN | No staging project; production data/rules untouched. |
+
+The Flow-chart fixture checks structural invariants, not the reported screenshot's pixel geometry. Teacher/student staging smoke tests remain release gates.
+
+Manual release scenarios: open a legacy exam, change title, save/reopen, toggle Settings, edit while a save is delayed, then fail the next save; import valid `*A` and malformed `[CHOICE]` DOCX; in a real student attempt select across static step/arrow/input, highlight, answer, switch passage, reload and submit; verify two explicit `groupId` multiple-selection blocks with one shared option bank remain separate. These were **not** all executed against staging.

@@ -37,9 +37,11 @@ export const getQuizScoringGroups = (questions: any[] = [], sectionById = new Ma
     const optionKey = JSON.stringify(question.options || []);
     const passageKey = question.passageIndex ?? null;
     const sectionKey = sectionById.get(question.id);
+    const groupId = question.groupId;
     while (cursor < questions.length && questions[cursor]?.type === 'CHOICE_MULTIPLE' &&
       JSON.stringify(questions[cursor].options || []) === optionKey &&
       (questions[cursor].passageIndex ?? null) === passageKey &&
+      (!(groupId || questions[cursor].groupId) || (groupId && groupId === questions[cursor].groupId)) &&
       sectionById.get(questions[cursor].id) === sectionKey) {
       grouped.push(questions[cursor++]);
     }

@@ -1996,9 +1996,8 @@ def process_block(block_type: str, lines: List[Any], target_questions: List[Dict
                     if ans_str == opt_letter or ans_str == opt_str.upper():
                         final_correct_answer = idx
                         break
-                if final_correct_answer == "": final_correct_answer = 0
-            else:
-                final_correct_answer = 0
+                # An unknown starred key must not silently grade as option A.
+                # Leave it empty so import validation can identify the question.
         elif output_type == "MATCHING":
             q["options"] = [clean_option_answer_text(opt) for opt in (q["options"] or [])]
             if q["correctAnswers"] and q["options"]:
@@ -2267,6 +2266,14 @@ def docx_quiz_validation_error(quiz: Dict[str, Any]) -> Optional[str]:
         return None
     if not quiz.get("questions"):
         return "Lỗi: Không trích xuất được câu hỏi nào. Hãy chắc chắn bạn đã gắn đủ thẻ [PASSAGE] và [QUESTIONS]."
+    for question in quiz["questions"]:
+        if not isinstance(question, dict) or question.get("type") != "CHOICE":
+            continue
+        options = question.get("options") if isinstance(question.get("options"), list) else []
+        answer = question.get("correctAnswer")
+        if not isinstance(answer, int) or isinstance(answer, bool) or not 0 <= answer < len(options):
+            number = question.get("questionNumber") or question.get("id") or "?"
+            return f"Câu {number}: đáp án [CHOICE] thiếu hoặc không khớp lựa chọn. Kiểm tra dòng *A/*B/... trong DOCX."
     return None
 
 
