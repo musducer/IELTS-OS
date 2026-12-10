@@ -10,7 +10,7 @@
 | `compile_app.py`, TypeScript, Vite build | PASS | 88 modules; main chunk ~2.004 MB / 549 KB gzip warning remains. |
 | Vercel preview `e57c3c6` | READY | GET `/` and `/api/health` returned 200; no authenticated workflow was run. |
 | `git diff --check` | Pending final documentation pass | Run after all edits. |
-| Authenticated staging teacher/student flows | NOT RUN | Staging project is not listed under the current Firebase CLI account; user is switching accounts. |
+| Authenticated staging teacher/student flows | NOT RUN | CLI account now sees `ielts-os-staging`, but the project has no Storage bucket; live audio-rule test cannot run without provisioning one. |
 
 Unit/emulator checks do not verify the real imported DOCX, teacher audio upload, student reward UI, or the historical Edge profile. Those are release checks before production.
 
