@@ -8,6 +8,7 @@
 | Frontend Node suites | PASS: 12 standalone suites | Storage role test runs separately with Firebase emulator. |
 | Firebase Storage demo emulator | PASS | Anonymous/student/unclaimed-domain writes denied; claimed teacher write/delete allowed; public get allowed, list denied. |
 | `compile_app.py`, TypeScript, Vite build | PASS | 88 modules; main chunk ~2.004 MB / 549 KB gzip warning remains. |
+| Vercel preview `e57c3c6` | READY | GET `/` and `/api/health` returned 200; no authenticated workflow was run. |
 | `git diff --check` | Pending final documentation pass | Run after all edits. |
 | Authenticated staging teacher/student flows | NOT RUN | Staging project is not listed under the current Firebase CLI account; user is switching accounts. |
 
