@@ -39,7 +39,9 @@ Repository rule expectations (Storage rows verified in the demo emulator, not pr
 | Unclaimed `@ielts.os` account | Deny | Own student path only | Deny | Deny |
 | Claimed teacher | Read/write | Read/write | Read/write | Allowed by claim |
 
-Firebase Admin API operations bypass client rules and need independent endpoint checks. Do not publish the new Storage gate before claimed-teacher upload succeeds on staging.
+Firebase Admin API operations bypass client rules and need independent endpoint checks. The Storage release requires emulator matrix, production-read compatibility, verified teacher claims, saved rollback ruleset and post-deploy audio checks.
+
+Follow-up live Rules API inspection found that the currently deployed production Storage rules are broader than the checked-in file: any signed-in account may read/write both `exam-audio` and `exam-generation`. Staging has no Storage bucket and the user cannot add billing there. The revised rules therefore preserve those signed-in read paths and narrow only writes to the existing teacher custom claim. Both production teacher accounts have that claim. A production dry run compiled the revision; emulator role tests cover both paths. Save live ruleset `projects/ielts-os/rulesets/55b56e32-ba93-4b1b-87e3-3f9915dca058` for rollback. A real teacher upload still requires post-deploy confirmation.
 
 ## Reliability, performance and technical debt
 
@@ -47,4 +49,4 @@ The production build emits a main JavaScript chunk of about 2.004 MB (549 KB gzi
 
 ## Release decision
 
-The user subsequently authorized deployment, conditional on a safe cutover. A controlled staging pass must cover teacher save/reopen and audio upload, student Flow-chart highlight/answer/reload, invalid DOCX rejection, multiple-selection groups, role-based access and Vocab Blitz bank/offline sync before merge or release. Cross-device annotation resume and startup profiling remain separate open work; no destructive migration is planned.
+The user subsequently authorized deployment, conditional on a safe cutover. Storage rules can release independently after preserving production reads, verifying teacher claims, emulator matrix and rollback; confirm real audio immediately after release. The application still requires authenticated teacher/student acceptance for save/reopen, real-DOCX Flow-chart answer/reload, multiple-selection groups and Vocab Blitz bank/offline sync before full rollout. Cross-device annotation resume and startup profiling remain separate open work; no destructive migration is planned.

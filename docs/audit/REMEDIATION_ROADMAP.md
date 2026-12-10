@@ -6,11 +6,11 @@ The plan below is the current audit roadmap. The older roadmap retained farther 
 |---|---|---|
 | 1 — Localized fixes in this branch | UI-01, ED-01, PAR-01, CNT-01 | Python/Node/Playwright regression, type check and build; teacher save/reopen and student Flow-chart real-DOCX smoke tests in staging. |
 | 2 — Score and answer durability | SC-01, DATA-03, UI-02 | Local fixes and regressions pass. Verify real DOCX, same-attempt reload, notes edit/remove, teacher preview and student attempt on staging. Legacy groups with identical metadata need teacher review. |
-| 3 — Security cutover | SEC-03, SEC-04, AUTH-03 | Local tests and Storage emulator role matrix pass. Verify claimed teacher upload, unclaimed-domain denial, normal student game/bank/offline sync on staging; compare deployed rules and keep rollback ready. |
+| 3 — Security cutover | SEC-03, SEC-04, AUTH-03 | Live production Storage source was compared; revised read access is compatible and teacher claims verified. Storage emulator and dry run pass, rollback ruleset saved; verify audio after rule publish. Vocab game and claim-driven UI still need authenticated student/teacher acceptance before application rollout. |
 | 4 — Recovery and operations | REL-02, OPS-02 | Cross-device resume requires a new API and UX; do not ship a partial annotation migration. Cache-empty mitigation is local; reproduce the Edge incident with protected pending work. |
 | 5 — Broad acceptance | All modules in [full audit](FULL_SYSTEM_AUDIT.md) | Authenticated teacher/student workflows on staging, responsive and accessibility checks, real DOCX corpus comparison. |
 
-No destructive data migration is part of this branch. Do not publish the new Storage rules until staging role and upload checks pass. The remaining cross-device resume and startup profiling observations are separately tracked.
+No destructive data migration is part of this branch. Staging has no Storage bucket and the user does not want new billing; the Storage rule can be released separately only with its emulator/production-compatibility evidence and rollback. Do not infer that this validates the application reward or exam UX. The remaining cross-device resume and startup profiling observations are separately tracked.
 
 ## Historical plan (prior audit)
 

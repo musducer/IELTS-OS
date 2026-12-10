@@ -2,18 +2,28 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
     function isTeacher() {
-      return request.auth != null
+      return signedIn()
         && request.auth.token.get('teacher', false) == true;
     }
 
     match /exam-audio/{allPaths=**} {
-      allow get: if true;
-      allow list: if false;
+      // Keep the read behavior of the currently deployed production rules.
+      allow read: if signedIn();
       allow create, update: if isTeacher()
         && request.resource.size <= 512 * 1024 * 1024
         && request.resource.contentType.matches('audio/.*');
       allow delete: if isTeacher();
+    }
+
+    match /exam-generation/{allPaths=**} {
+      // Generation media is still read by signed-in users; server Admin writes bypass rules.
+      allow read: if signedIn();
+      allow write: if isTeacher();
     }
 
     match /{allPaths=**} {

@@ -187,7 +187,7 @@ tests/                        Parser, pipeline, sync, AI và browser regressions
 compile_app.py                Ghép template + INSERT markers thành App.tsx
 package.json                  Scripts và JS dependencies
 tsconfig*.json, vite.config.ts TypeScript/Vite configuration
-firebase.json                 Trỏ tới firestore.rules và storage.rules
+firebase.json                 Trỏ tới firestore.secure.rules và storage.rules
 vercel.json                   Function timeout, rewrites, headers, cron
 Dockerfile, deploy_cloud_run.sh Backend container và đường deploy bổ sung
 ```
@@ -230,7 +230,7 @@ Các module dưới đây có entry point trong source; điều đó không xác
 | Thay prompt/model/fallback AI | Endpoint/router tương ứng trong `api/index.py`; `GENERATOR_SYSTEM` và Solver/Critic trong [pipeline.py](exam_generator/pipeline.py), [providers.py](exam_generator/providers.py) |
 | Phân loại dạng bài | [questionTaxonomy.ts](src/questionTaxonomy.ts), taxonomy/parser trong API, dropdown Builder |
 | Quest, rewards và coins | [quest.ts](src/quest.ts), [TOPIC_ASSIGNMENTS.txt](src/components_split/TOPIC_ASSIGNMENTS.txt), [publicRelease.ts](src/publicRelease.ts), `applyCoinOperation`/merge trong template |
-| Quyền dữ liệu/API | [firestore.rules](firestore.rules), [storage.rules](storage.rules), `isTeacherEmail`, `_verify_api_request_guard`, `_require_exam_manager` |
+| Quyền dữ liệu/API | [firestore.secure.rules](firestore.secure.rules), [storage.rules](storage.rules), Firebase `teacher` claim, `_verify_api_request_guard`, `_require_exam_manager` |
 | Giao diện toàn hệ thống/song ngữ | [index.css](src/index.css), inline styles, i18next resources và `tx` trong template/split; [App.css](src/App.css) hiện chưa thấy được import |
 | Lưu/khôi phục/đồng bộ dữ liệu | `performSyncData`, snapshot handlers, journals, `persistVocabCards` trong template; [publicRelease.ts](src/publicRelease.ts) |
 | Build, cache, deploy | [compile_app.py](compile_app.py), [package.json](package.json), [sw.js](public/sw.js), [vercel.json](vercel.json), [Dockerfile](Dockerfile) |
@@ -249,7 +249,7 @@ Các module dưới đây có entry point trong source; điều đó không xác
 | `ielts_workspace/trung_linh_data/audioUploads/{uploadId}` | Ticket/metadata upload audio |
 | `ielts_workspace/trung_linh_data/examBulkOperations/{opId}` | Audit/idempotency của thao tác hàng loạt |
 | `ielts_workspace/live_arena` | Phiên Live Arena |
-| `ielts_vocab/{studentKey}/cards/{cardId}` | Vocabulary cards; studentKey là email lowercase được encode, chưa phải UID |
+| `ielts_students/{uid}` và các collection `cards`, `attempts`, `writingDrafts` | Dữ liệu học viên theo Firebase UID; các lệnh điểm/xu đi qua API xác thực. Legacy `ielts_vocab/{studentKey}` còn dùng cho tương thích/di chuyển. |
 | `ielts_exam_generation_batches`, `ielts_exam_generation_jobs`, `ielts_exam_generation_media`, `ielts_exam_generation_worker_slots` | Durable raw-DOCX state qua backend Admin SDK; SDK client bị default-deny nếu không có rule riêng |
 
 ### Đồng bộ, tiến độ và phục hồi
@@ -260,13 +260,13 @@ Firestore listeners (`onSnapshot`) đưa workspace/quizzes/vocab vào state. SDK
 
 ### Authentication và authorization thực tế
 
-UI vẫn dùng hậu tố `@ielts.os` để hiển thị role. **API không dùng hậu tố này để cấp quyền**: `_require_exam_manager` và guard teacher yêu cầu verified token có custom claim `teacher: true` hoặc email nằm trong `EXAM_MANAGER_EMAILS` (fallback `TEACHER_EMAILS`). Allow-list rỗng và không có claim thì tài khoản bị từ chối quyền teacher API.
+UI dùng Firebase ID token custom claim `teacher: true` để hiển thị role; lỗi xác minh dẫn tới trạng thái thử lại. `_require_exam_manager` và guard teacher cũng kiểm verified token/allow-list cấu hình. Hậu tố email không cấp quyền trong UI hoặc Storage rules.
 
 General API guard yêu cầu Firebase ID token, kiểm revoked token và fail-closed nếu thiếu Admin credentials. Origin không thay thế xác thực. Mutation API được xác thực trước khi parse body; endpoint teacher được kiểm role trước quota. Limiter phút dùng verified UID, đồng thời paid routes có request-unit budget theo UID/ngày và toàn hệ thống trong Firestore. Các endpoint stream audio/media công khai theo thiết kế vẫn có chính sách riêng.
 
 Workspace chỉ được ghi khi tài khoản hiện tại đã hydrate từ server; lỗi/missing/malformed data không được biến thành khởi tạo workspace rỗng. Dữ liệu cache hợp lệ vẫn có thể hiển thị; thao tác offline được giữ trong journal. Retry intents quá hạn/thiếu timestamp hoặc quá số lần tự retry bị tạm ngưng, không bị xóa khỏi storage.
 
-[firestore.rules](firestore.rules) cho mọi user đăng nhập đọc workspace/quizzes, đọc/ghi Writing drafts, vocab cards và Live Arena; một số field workspace và quiz writes chỉ dành cho giáo viên. Rules hiện **không ràng buộc ownership từng học viên** trên draft/vocab/shared arrays. [storage.rules](storage.rules) cho phép public `get` audio, cấm list, giới hạn ghi/xóa theo teacher; phần còn lại default-deny cho client. Signed upload/Admin SDK là ranh giới khác. Không suy ra tính cô lập dữ liệu từ bộ lọc phía UI.
+[firestore.secure.rules](firestore.secure.rules) là ruleset Firestore đang được `firebase.json` chọn: workspace do giáo viên quản lý, dữ liệu học viên theo UID và lệnh điểm/xu qua API. Bản [storage.rules](storage.rules) đang chuẩn bị phát hành giữ quyền đọc cho tài khoản đăng nhập ở `exam-audio`/`exam-generation` như production hiện hành, nhưng chỉ teacher claim được ghi; Admin SDK bypass client rules. Quy tắc đang chạy trên cloud có thể khác file repo: xem [biên bản audit](docs/audit/FULL_SYSTEM_AUDIT.md) và kiểm bằng Firebase Rules API trước khi triển khai.
 
 Chi tiết merge và bài học mất dữ liệu nằm trong [SESSION_HANDOFF.md](SESSION_HANDOFF.md). Đề xuất tách dữ liệu theo UID trong [SECURITY_STABILITY_FOLLOWUPS.md](SECURITY_STABILITY_FOLLOWUPS.md) là hướng cải thiện, chưa phải schema đã triển khai.
 

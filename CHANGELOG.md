@@ -5,7 +5,8 @@
 - New DOCX multiple-selection blocks receive a stable `groupId`; distinct adjacent blocks with a shared option bank no longer merge. Older records are split only when instructions/context establish a boundary. No historical scores are rewritten.
 - Reading gap answers are journaled on input for same-attempt reload; static Flow-chart notes are listed, editable and removable in Notes.
 - Teacher UI role now follows the Firebase custom claim. An empty cache snapshot no longer confirms an empty teacher workspace before the server responds.
-- Vocab Blitz coin awards use server-issued prompts and a verified transcript with idempotent offline banking; Storage audio writes require the teacher custom claim. Both changes remain pending staging and deployed-rule acceptance.
+- Vocab Blitz coin awards use server-issued prompts and a verified transcript with idempotent offline banking; Storage writes require the teacher custom claim. Vocab Blitz still needs authenticated acceptance before application release.
+- Đối chiếu Rules API production phát hiện quy tắc đang chạy cho mọi tài khoản đăng nhập ghi `exam-audio` và `exam-generation`. Bản quy tắc tương thích giữ quyền đọc hiện có của cả hai path, chỉ siết quyền ghi theo teacher claim; ma trận emulator và production dry run đều qua. Staging không có Storage bucket.
 
 ## 2026-12-11 — Local full-system audit, chưa phát hành
 

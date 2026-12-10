@@ -6,7 +6,8 @@
 |---|---|---|
 | Full Python discovery with Edge Playwright | PASS: 299 tests | Includes parser, scoring, reward transcript and existing browser fixtures. |
 | Frontend Node suites | PASS: 12 standalone suites | Storage role test runs separately with Firebase emulator. |
-| Firebase Storage demo emulator | PASS | Anonymous/student/unclaimed-domain writes denied; claimed teacher write/delete allowed; public get allowed, list denied. |
+| Firebase Storage demo emulator | PASS | Production-compatible signed-in reads for audio and generation; anonymous reads and student/unclaimed writes denied; claimed teacher writes allowed. |
+| Production Storage rules dry run | PASS | Firebase CLI compiled the compatibility revision against `ielts-os`; no rules published by dry run. |
 | `compile_app.py`, TypeScript, Vite build | PASS | 88 modules; main chunk ~2.004 MB / 549 KB gzip warning remains. |
 | Vercel preview `e57c3c6` | READY | GET `/` and `/api/health` returned 200; no authenticated workflow was run. |
 | `git diff --check` | Pending final documentation pass | Run after all edits. |
