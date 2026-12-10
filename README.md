@@ -6,7 +6,7 @@ The pre-test screen labels Listening, Reading, Writing and Integrated from the d
 
 Flow-chart text can be selected across multiple nodes while arrows and answer inputs stay in place. Exam Builder compares saved exam content after normalization and keeps edits made during an in-flight save marked as unsaved. DOCX `[CHOICE]` imports require a valid answer marker. See [current audit findings](docs/audit/FINDINGS_REGISTER.md) for remaining release checks.
 
-Reading gap answers are journaled locally as they are typed and restored only for the same learner, exam and attempt after a reload. Static Flow-chart notes appear in the Notes panel. Teacher controls follow the signed Firebase `teacher` claim; a cached empty workspace waits for server confirmation before showing totals. Vocab Blitz rewards are calculated from a server-created run and answer transcript. If the reward service is unavailable, students can still play but the run cannot earn coins; a banked run can queue for later sync.
+In the audit branch, Reading gap answers are journaled locally as they are typed and restored only for the same learner, exam and attempt after a reload. Static Flow-chart notes appear in the Notes panel. Teacher controls follow the signed Firebase `teacher` claim; a cached empty workspace waits for server confirmation before showing totals. Vocab Blitz rewards are calculated from a server-created run and answer transcript. If the reward service is unavailable, students can still play but the run cannot earn coins; a banked run can queue for later sync. These application changes are not yet in production.
 
 ### IELTS question counts
 

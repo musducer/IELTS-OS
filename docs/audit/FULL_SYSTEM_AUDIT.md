@@ -2,7 +2,7 @@
 
 ## Executive summary and health
 
-Follow-up local verification passed 299 Python tests, twelve standalone Node suites, the Firebase Storage emulator role matrix, TypeScript and Vite build. The audit fixes now cover import/group boundaries, immediate answer journaling, Flow-chart note recovery, teacher role claims, empty-cache readiness and server-verified Vocab Blitz rewards. Production readiness remains **conditional**: teacher/student staging workflows and deployed rules have not been verified. Cross-device annotation resume, the exact Flow-chart screenshot displacement and the original Edge incident remain open.
+Follow-up local verification passed 299 Python tests, twelve standalone Node suites, the Firebase Storage emulator role matrix, TypeScript and Vite build. Storage rules were separately deployed and the live source verified. Application fixes cover import/group boundaries, immediate answer journaling, Flow-chart note recovery, teacher role claims, empty-cache readiness and server-verified Vocab Blitz rewards, but those application changes remain on the audit branch. Authenticated teacher/student acceptance is still pending. Cross-device annotation resume, the exact Flow-chart screenshot displacement and the original Edge incident remain open.
 
 ## Baseline and method
 
@@ -17,7 +17,7 @@ This is a local code audit. Production rules, real student data, the exact repor
 | Frontend | Vite/React/TypeScript; `src/App.template.tsx` plus `src/components_split/*.txt` generate `src/App.tsx`. Exam Builder save state and Flow-chart selection defects were traced and locally fixed. | Teacher save/reopen and real-DOCX student exam on staging. |
 | Import and scoring | FastAPI in `api/index.py`; frontend and backend have separate question-counting implementations. `[CHOICE]` missing/invalid answer silently became A; fixed with validation. Distinct adjacent multiple-selection groups with explicit `groupId` now score independently on both sides. | Corpus comparison for every DOCX question type; unlabelled legacy group boundaries remain ambiguous. |
 | Student persistence | BLANK input now updates state on input and a same-attempt local journal closes the reload gap. Annotations remain local. | Real-device reload and cross-device attempt resume design. |
-| Security | `firestore.secure.rules` has per-UID paths; local Storage rules require the teacher claim. Vocab Blitz now banks a server-verified challenge transcript. | Staging upload/reward UX, deployed-rules comparison and rollback. |
+| Security | `firestore.secure.rules` has per-UID paths; deployed Storage rules require the teacher claim for client writes. Vocab Blitz challenge/transcript remains on the audit branch. | Real teacher audio smoke and authenticated student reward acceptance. |
 | User modules | Source inventory covers dashboard, classroom, students, results/review, assignments, writing/AI, Error DNA, vocabulary, Quest, Live Arena, finance, profile and notifications. | Authenticated teacher/student end-to-end workflows, responsive and accessibility acceptance. |
 | Operations | Local Python/Node tests, type check and Vite build; prior Edge incident report inspected. | Normal-profile Edge reproduction, backup/restore and production monitoring review. |
 
@@ -26,11 +26,11 @@ This is a local code audit. Production rules, real student data, the exact repor
 | Operation | Authority | Concern |
 |---|---|---|
 | Student private data | Firebase rules keyed by `request.auth.uid` | Verify deployed rules and cross-account denials. |
-| Teacher exam/media writes | Server claim/allow-list plus Storage rules | Local Storage gate now checks the signed teacher claim; deployed rules still require verification. |
+| Teacher exam/media writes | Server claim/allow-list plus Storage rules | Deployed Storage source matches claim-gated repo file; real teacher upload remains unverified. |
 | Student coin awards | Server transaction | Vocab Blitz verifies a server challenge transcript, idempotency and daily limits; visible prompts remain automatable by a client. |
 | Exam scores and keys | Backend scorer/read model | Explicit `groupId` boundary fixed; imported legacy groups without IDs still need an authoritative boundary. |
 
-Repository rule expectations (Storage rows verified in the demo emulator, not proof of deployed rules):
+Repository rule expectations (Storage rows verified in demo emulator and source-matched to the deployed ruleset):
 
 | Actor | `ielts_workspace` | Own `ielts_students/{uid}` | Other student's record | `exam-audio` write |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@ Repository rule expectations (Storage rows verified in the demo emulator, not pr
 
 Firebase Admin API operations bypass client rules and need independent endpoint checks. The Storage release requires emulator matrix, production-read compatibility, verified teacher claims, saved rollback ruleset and post-deploy audio checks.
 
-Follow-up live Rules API inspection found that the currently deployed production Storage rules are broader than the checked-in file: any signed-in account may read/write both `exam-audio` and `exam-generation`. Staging has no Storage bucket and the user cannot add billing there. The revised rules therefore preserve those signed-in read paths and narrow only writes to the existing teacher custom claim. Both production teacher accounts have that claim. A production dry run compiled the revision; emulator role tests cover both paths. Save live ruleset `projects/ielts-os/rulesets/55b56e32-ba93-4b1b-87e3-3f9915dca058` for rollback. A real teacher upload still requires post-deploy confirmation.
+Follow-up live Rules API inspection found that the former production Storage rules were broader than the checked-in file: any signed-in account could read/write both `exam-audio` and `exam-generation`. Staging has no Storage bucket and the user does not want additional billing there. The deployed revision preserves those signed-in read paths and narrows only writes to the existing teacher custom claim. Both production teacher accounts have that claim. A dry run and emulator role tests passed; the new live ruleset `0bc9511e-5fc4-4090-852a-dd7d5e610a04` matched the repo source. Former ruleset `55b56e32-ba93-4b1b-87e3-3f9915dca058` is the rollback reference. A real teacher upload still requires confirmation.
 
 ## Reliability, performance and technical debt
 

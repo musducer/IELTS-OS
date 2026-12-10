@@ -8,6 +8,8 @@
 | Frontend Node suites | PASS: 12 standalone suites | Storage role test runs separately with Firebase emulator. |
 | Firebase Storage demo emulator | PASS | Production-compatible signed-in reads for audio and generation; anonymous reads and student/unclaimed writes denied; claimed teacher writes allowed. |
 | Production Storage rules dry run | PASS | Firebase CLI compiled the compatibility revision against `ielts-os`; no rules published by dry run. |
+| Production Storage release | PASS: source verified | Deployed ruleset `0bc9511e-...`; Firebase Rules REST read matched `storage.rules` after release. Teacher upload remains a manual check. |
+| Production Vercel after Storage-only main commit | READY | `a1d3dc4` deployed as `dpl_D43yF4zufvmLvMydZT8wCqn67Gds`; GET `/` and `/api/health` returned 200. |
 | `compile_app.py`, TypeScript, Vite build | PASS | 88 modules; main chunk ~2.004 MB / 549 KB gzip warning remains. |
 | Vercel preview `e57c3c6` | READY | GET `/` and `/api/health` returned 200; no authenticated workflow was run. |
 | `git diff --check` | Pending final documentation pass | Run after all edits. |
