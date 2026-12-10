@@ -42,6 +42,11 @@ const distinctGroups = [
 assert.equal(getQuizScoringGroups(distinctGroups).length, 2);
 assert.equal(countQuestionPoints(distinctGroups), 4);
 assert.equal(countAnsweredPoints(distinctGroups, {group1: [0, 1], group2: [0, 2]}), 4);
+const legacyDistinct = [
+  {...multi('legacy1', [0, 1]), instruction: 'Questions 1-2: Choose TWO'},
+  {...multi('legacy2', [0, 2]), instruction: 'Questions 3-4: Choose TWO'},
+];
+assert.equal(countQuestionPoints(legacyDistinct), 4);
 
 const q = multi('choice', [1, 3, 4]);
 for (const [selected, expected] of [

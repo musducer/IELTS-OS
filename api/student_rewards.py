@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import re
 import secrets
 import time
 
@@ -450,24 +451,156 @@ def award_vocabulary(database, verified_uid, payload, run_transaction):
     return _execute(database, uid, payload, 'vocabulary', {'eventId': event_id}, run_transaction, mutate)
 
 
+def _public_game_challenges(challenges):
+    return [{key: deepcopy(value) for key, value in challenge.items()
+             if key not in ('cardId', 'answerToken')}
+            for challenge in challenges]
+
+
 def award_vocab_game(database, verified_uid, payload, run_transaction, *, now_ms=None):
     uid = _identity(verified_uid)
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     day = datetime.fromtimestamp(now_ms / 1000, VN_TZ).date().isoformat()
-    raw_coins = payload.get('correctCount', payload.get('awardedCoins', 0))
-    if type(raw_coins) is not int or not 1 <= raw_coins <= 30:
-        raise RewardCommandError(422, 'Invalid vocabulary game score')
+    action = payload.get('action') if isinstance(payload, dict) else None
+    run_id = _identifier(payload, 'runId') if action == 'bank' else None
+    run_ref = database.document(f'ielts_students/{uid}/vocabGameRuns/{run_id}') if run_id else None
 
-    def mutate(_tx, _row, profile):
-        rec = profile.get('vocabGameDaily')
-        current_count = int(rec.get('count') or 0) if isinstance(rec, dict) and rec.get('date') == day else 0
-        if current_count >= 3:
-            raise RewardCommandError(409, 'Daily vocabulary game limit reached')
-        profile['vocabGameDaily'] = {'date': day, 'count': current_count + 1}
-        profile['coins'] += raw_coins
-        return {'day': day, 'count': current_count + 1, 'awardedCoins': raw_coins, 'coins': profile['coins']}
+    if action == 'start':
+        request_id = _identifier(payload, 'requestId')
+        card_ids = payload.get('cardIds')
+        if (not isinstance(card_ids, list) or not 6 <= len(card_ids) <= 40 or
+                any(not isinstance(item, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', item)
+                    for item in card_ids) or len(set(card_ids)) != len(card_ids)):
+            raise RewardCommandError(422, 'Invalid vocabulary game cards')
+        fingerprint = _digest('vocab_game_start', sorted(card_ids))
+        start_ref = database.document(f'ielts_students/{uid}/vocabGameRuns/{request_id}')
 
-    return _execute(database, uid, payload, 'vocab_game', {'day': day, 'coins': raw_coins}, run_transaction, mutate)
+        def start(transaction):
+            root_ref, row = _root(database, uid, transaction)
+            existing = _read(start_ref, transaction)
+            if existing is not None:
+                if existing.get('ownerUid') != uid or existing.get('fingerprint') != fingerprint:
+                    raise RewardCommandError(409, 'Game run ID is already in use')
+                return {'runId': request_id, 'challenges': _public_game_challenges(existing['challenges'])}
+            profile = _profile(row)
+            rec = profile.get('vocabGameDaily')
+            if isinstance(rec, dict) and rec.get('date') == day and int(rec.get('count') or 0) >= 3:
+                raise RewardCommandError(409, 'Daily vocabulary game limit reached')
+            starts = profile.get('vocabGameStartsDaily')
+            start_count = int(starts.get('count') or 0) if isinstance(starts, dict) and starts.get('date') == day else 0
+            if start_count >= 12:
+                raise RewardCommandError(409, 'Daily vocabulary game start limit reached')
+            verified = []
+            words, meanings = set(), set()
+            for card_id in card_ids:
+                card = _read(database.document(f'ielts_students/{uid}/cards/{card_id}'), transaction)
+                word = str(card.get('word') or '').strip() if isinstance(card, dict) else ''
+                meaning = str(card.get('meaning') or '').strip() if isinstance(card, dict) else ''
+                if (not isinstance(card, dict) or card.get('ownerUid') not in (None, uid) or card.get('deleted') is True
+                        or not word or not meaning or len(word) > 200 or len(meaning) > 500):
+                    continue
+                if word.casefold() in words or meaning.casefold() in meanings:
+                    continue
+                words.add(word.casefold())
+                meanings.add(meaning.casefold())
+                verified.append({'id': card_id, 'word': word, 'meaning': meaning})
+            if len(verified) < 6:
+                raise RewardCommandError(422, 'At least six distinct saved vocabulary cards are required')
+            secrets.SystemRandom().shuffle(verified)
+            challenges = []
+            rng = secrets.SystemRandom()
+            for index in range(30):
+                target = verified[index % len(verified)]
+                mode = 'REVERSE' if 4 <= index < 8 or 23 <= index < 29 else ('FLOOD' if 8 <= index < 18 else 'NONE')
+                reverse = mode == 'REVERSE'
+                choices = [target, *rng.sample([card for card in verified if card['id'] != target['id']],
+                                               min(5 if mode == 'FLOOD' else 3, len(verified) - 1))]
+                rng.shuffle(choices)
+                options = []
+                answer_token = ''
+                for card in choices:
+                    token = secrets.token_hex(8)
+                    options.append({'token': token, 'text': card['meaning'] if reverse else card['word']})
+                    if card['id'] == target['id']:
+                        answer_token = token
+                challenges.append({'id': secrets.token_hex(8), 'mode': mode,
+                                   'prompt': target['word'] if reverse else target['meaning'],
+                                   'options': options, 'cardId': target['id'],
+                                   'answerToken': answer_token})
+            transaction.set(start_ref, {
+                'ownerUid': uid, 'fingerprint': fingerprint, 'challenges': challenges,
+                'startedAt': now_ms, 'rewardDay': day,
+                'banked': False,
+            })
+            profile['vocabGameStartsDaily'] = {'date': day, 'count': start_count + 1}
+            transaction.update(root_ref, {'profile': profile})
+            return {'runId': request_id, 'challenges': _public_game_challenges(challenges)}
+
+        return run_transaction(database, start)
+
+    if action == 'bank':
+        if 'correctCount' in payload or 'awardedCoins' in payload:
+            raise RewardCommandError(422, 'Client score is not accepted')
+        transcript = payload.get('transcript')
+        if (not isinstance(transcript, list) or not 4 <= len(transcript) <= 60 or
+                any(not isinstance(item, dict) or
+                    not isinstance(item.get('challengeId'), str) or
+                    not re.fullmatch(r'[a-f0-9]{16}', item['challengeId']) or
+                    not isinstance(item.get('token'), str) or
+                    not re.fullmatch(r'[a-f0-9]{16}', item['token']) for item in transcript)):
+            raise RewardCommandError(422, 'Invalid vocabulary game transcript')
+        transcript_fingerprint = _digest('vocab_game_transcript', transcript)
+
+        def mutate(transaction, _row, profile):
+            run = _read(run_ref, transaction)
+            if not isinstance(run, dict) or run.get('ownerUid') != uid or run.get('banked') is True:
+                raise RewardCommandError(403, 'Vocabulary game run is unavailable')
+            challenges = run.get('challenges')
+            if not isinstance(challenges, list) or len(challenges) != 30:
+                raise RewardCommandError(409, 'Vocabulary game challenge is invalid')
+            reward_day = run.get('rewardDay')
+            if not isinstance(reward_day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', reward_day):
+                raise RewardCommandError(409, 'Vocabulary game reward day is invalid')
+            day_ref = database.document(f'ielts_students/{uid}/vocabGameDays/{reward_day}')
+            day_row = _read(day_ref, transaction)
+            verified_steps = 0
+            for entry in transcript:
+                if verified_steps >= len(challenges):
+                    raise RewardCommandError(422, 'Vocabulary game transcript exceeds challenge')
+                challenge = challenges[verified_steps]
+                if entry['challengeId'] != challenge['id']:
+                    raise RewardCommandError(422, 'Vocabulary game transcript is out of order')
+                option_tokens = {option['token'] for option in challenge['options']}
+                if entry['token'] not in option_tokens:
+                    raise RewardCommandError(422, 'Vocabulary game selection is invalid')
+                if entry['token'] == challenge['answerToken']:
+                    verified_steps += 1
+            if verified_steps < 4:
+                raise RewardCommandError(409, 'Complete a vocabulary game round before banking')
+            if now_ms - int(run.get('startedAt') or 0) < max(1000, verified_steps * 250):
+                raise RewardCommandError(409, 'Vocabulary game run finished too quickly')
+            rec = profile.get('vocabGameDaily')
+            legacy_count = int(rec.get('count') or 0) if isinstance(rec, dict) and rec.get('date') == reward_day else 0
+            current_count = int(day_row.get('count') or 0) if isinstance(day_row, dict) else legacy_count
+            if current_count >= 3:
+                raise RewardCommandError(409, 'Daily vocabulary game limit reached')
+            awarded = min(30, verified_steps * 3)
+            transaction.set(day_ref, {'ownerUid': uid, 'date': reward_day, 'count': current_count + 1})
+            if reward_day == day:
+                profile['vocabGameDaily'] = {'date': day, 'count': current_count + 1}
+            profile['coins'] += awarded
+            transaction.update(run_ref, {'banked': True, 'bankedAt': now_ms,
+                                         'verifiedSteps': verified_steps})
+            display_rec = profile.get('vocabGameDaily')
+            display_count = int(display_rec.get('count') or 0) if isinstance(display_rec, dict) and display_rec.get('date') == day else 0
+            return {'day': day, 'count': display_count, 'rewardDay': reward_day,
+                    'awardedCoins': awarded,
+                    'coins': profile['coins']}
+
+        return _execute(database, uid, payload, 'vocab_game_bank',
+                        {'runId': run_id, 'transcript': transcript_fingerprint}, run_transaction, mutate)
+
+    raise RewardCommandError(422, 'Vocabulary game requires a server challenge')
 
 
 def acknowledge_debt(database, verified_uid, payload, run_transaction):

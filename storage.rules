@@ -4,8 +4,7 @@ service firebase.storage {
   match /b/{bucket}/o {
     function isTeacher() {
       return request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email.matches('^[^@]+@ielts\\.os$');
+        && request.auth.token.get('teacher', false) == true;
     }
 
     match /exam-audio/{allPaths=**} {

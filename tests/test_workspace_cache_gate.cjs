@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const source = fs.readFileSync(path.join(__dirname, '../src/workspaceCacheGate.ts'), 'utf8');
+const output = {exports:{}};
+new Function('module','exports',ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(output,output.exports);
+const {shouldWaitForWorkspaceServer} = output.exports;
+const empty = {students:[],history:[],transactions:[],schedules:[],quizResults:[],topicAssignments:[],realExamPackages:[]};
+assert.equal(shouldWaitForWorkspaceServer(empty,true,false),true);
+assert.equal(shouldWaitForWorkspaceServer(empty,false,false),false);
+assert.equal(shouldWaitForWorkspaceServer(empty,true,true),false);
+assert.equal(shouldWaitForWorkspaceServer({...empty, students:[{id:'s'}]},true,false),false);
+assert.equal(shouldWaitForWorkspaceServer({...empty, history:[{id:'h'}]},true,false),false);
+console.log('PASS empty cache waits for server; nonempty offline cache remains usable');

@@ -24,6 +24,22 @@ export const getChoiceMultipleOutcome = (questions: any[], answers: Record<strin
     isFullyCorrect: score === total && selectedIncorrectly.length === 0 };
 };
 
+export const sameChoiceMultipleGroup = (question: any, nextQuestion: any, sectionById = new Map<string, number>()): boolean => {
+  if (question?.type !== 'CHOICE_MULTIPLE' || nextQuestion?.type !== 'CHOICE_MULTIPLE' ||
+      JSON.stringify(nextQuestion.options || []) !== JSON.stringify(question.options || []) ||
+      (nextQuestion.passageIndex ?? null) !== (question.passageIndex ?? null) ||
+      sectionById.get(nextQuestion.id) !== sectionById.get(question.id)) return false;
+  const groupId = question.groupId;
+  const nextGroupId = nextQuestion.groupId;
+  if (groupId || nextGroupId) return Boolean(groupId && groupId === nextGroupId);
+  for (const field of ['instruction', 'groupContext']) {
+    const current = String(question[field] || '').trim();
+    const following = String(nextQuestion[field] || '').trim();
+    if (current && following && current !== following) return false;
+  }
+  return true;
+};
+
 export const getQuizScoringGroups = (questions: any[] = [], sectionById = new Map<string, number>()) => {
   const groups: {questions: any[]; isChoiceMultiple: boolean}[] = [];
   for (let index = 0; index < questions.length; index++) {
@@ -34,15 +50,7 @@ export const getQuizScoringGroups = (questions: any[] = [], sectionById = new Ma
     }
     const grouped = [question];
     let cursor = index + 1;
-    const optionKey = JSON.stringify(question.options || []);
-    const passageKey = question.passageIndex ?? null;
-    const sectionKey = sectionById.get(question.id);
-    const groupId = question.groupId;
-    while (cursor < questions.length && questions[cursor]?.type === 'CHOICE_MULTIPLE' &&
-      JSON.stringify(questions[cursor].options || []) === optionKey &&
-      (questions[cursor].passageIndex ?? null) === passageKey &&
-      (!(groupId || questions[cursor].groupId) || (groupId && groupId === questions[cursor].groupId)) &&
-      sectionById.get(questions[cursor].id) === sectionKey) {
+    while (cursor < questions.length && sameChoiceMultipleGroup(question, questions[cursor], sectionById)) {
       grouped.push(questions[cursor++]);
     }
     groups.push({questions: grouped, isChoiceMultiple: true});

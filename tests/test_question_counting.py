@@ -70,6 +70,17 @@ class QuestionCountingTests(unittest.TestCase):
         self.assertEqual(scoring_unit_count(questions), 2)
         self.assertEqual(_score({'questions': questions}, {'first': ['A'], 'second': ['C']}), (2, 2, 0))
 
+    def test_legacy_multiple_records_with_distinct_instructions_split(self):
+        options = ['A', 'B', 'C']
+        questions = [
+            {'id': 'first', 'type': 'CHOICE_MULTIPLE', 'instruction': 'Questions 1-2: Choose TWO',
+             'options': options, 'correctAnswer': ['A', 'B']},
+            {'id': 'second', 'type': 'CHOICE_MULTIPLE', 'instruction': 'Questions 3-4: Choose TWO',
+             'options': options, 'correctAnswer': ['A', 'C']},
+        ]
+        self.assertEqual(scoring_unit_count(questions), 4)
+        self.assertEqual(_score({'questions': questions}, {'first': ['A', 'B'], 'second': ['A', 'C']}), (4, 4, 0))
+
     def test_legacy_letter_keys_count_and_score_partial_credit(self):
         question = {'id': 'multi', 'type': 'CHOICE_MULTIPLE', 'options': ['A. one', 'B. two', 'C. three', 'D. four', 'E. five'],
                     'correctAnswer': ['B', 'D', 'E']}
@@ -131,6 +142,38 @@ class QuestionCountingTests(unittest.TestCase):
         self.assertEqual(len(quiz['questions']), 3)
         self.assertEqual([q['questionNumber'] for q in quiz['questions']], [1, 2, 5])
         self.assertEqual(_quiz_question_count(quiz), 5)
+
+    def test_docx_adjacent_multiple_blocks_with_same_options_stay_distinct(self):
+        document = docx.Document()
+        for line in ('[TITLE] Two multiple groups', '[TYPE] Reading', '[PASSAGE]', 'Passage text.', '[QUESTIONS]',
+                     '[CHOICE_MULTIPLE]', 'Questions 1-2. Choose TWO letters.', 'Question 1 First group',
+                     'A. one', 'B. two', 'C. three', 'D. four', '*A', '*B',
+                     '[CHOICE_MULTIPLE]', 'Questions 3-4. Choose TWO letters.', 'Question 3 Second group',
+                     'A. one', 'B. two', 'C. three', 'D. four', '*A', '*C'):
+            document.add_paragraph(line)
+        quiz = parse_docx_to_quiz(document)
+        self.assertEqual(len(quiz['questions']), 2)
+        self.assertTrue(all(q.get('groupId') for q in quiz['questions']))
+        self.assertNotEqual(quiz['questions'][0]['groupId'], quiz['questions'][1]['groupId'])
+        reparsed = parse_docx_to_quiz(document)
+        self.assertEqual([q['groupId'] for q in quiz['questions']], [q['groupId'] for q in reparsed['questions']])
+        self.assertEqual([q['groupId'] for q in public_exam(quiz)['questions']],
+                         [q['groupId'] for q in quiz['questions']])
+        self.assertEqual(_quiz_question_count(quiz), 4)
+        self.assertEqual(_score(quiz, {quiz['questions'][0]['id']: ['A', 'B'], quiz['questions'][1]['id']: ['A', 'C']}), (4, 4, 0))
+
+    def test_docx_split_multiple_records_in_one_block_share_group_id(self):
+        document = docx.Document()
+        for line in ('[TITLE] Shared multiple group', '[TYPE] Reading', '[PASSAGE]', 'Passage text.', '[QUESTIONS]',
+                     '[CHOICE_MULTIPLE]', 'Questions 1-2. Choose TWO letters.',
+                     'Question 1 First correct option', 'A. one', 'B. two', 'C. three', '*A',
+                     'Question 2 Second correct option', '*C'):
+            document.add_paragraph(line)
+        quiz = parse_docx_to_quiz(document)
+        self.assertEqual(len(quiz['questions']), 2)
+        self.assertTrue(quiz['questions'][0].get('groupId'))
+        self.assertEqual(quiz['questions'][0].get('groupId'), quiz['questions'][1].get('groupId'))
+        self.assertEqual(_quiz_question_count(quiz), 2)
 
 
 if __name__ == '__main__':

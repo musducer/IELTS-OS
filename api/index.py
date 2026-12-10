@@ -1725,6 +1725,11 @@ def process_block(block_type: str, lines: List[Any], target_questions: List[Dict
     if block_type == "DIAGRAM_LABEL":
         process_diagram_label_block(lines, target_questions)
         return
+    # One DOCX block is one author-declared multiple-selection group, even if
+    # its answer key is represented by several stored question objects. Use a
+    # deterministic local position so adjacent blocks sharing an option bank
+    # cannot be merged by scoring or rendering after import.
+    choice_multiple_group_id = f"docx-multi-{len(target_questions)}" if block_type == "CHOICE_MULTIPLE" else ""
     html_lines, text_lines = [], []
     for item in lines:
         if isinstance(item, Paragraph):
@@ -2070,6 +2075,8 @@ def process_block(block_type: str, lines: List[Any], target_questions: List[Dict
             "options": q["options"] if q["options"] else [],
             "correctAnswer": final_correct_answer
         }
+        if choice_multiple_group_id:
+            question["groupId"] = choice_multiple_group_id
         if allow_block_reuse:
             question["allowOptionReuse"] = True
         if group_image_url:

@@ -56,7 +56,16 @@ def same_choice_multiple_group(question, next_question):
         return False
     group_id = question.get('groupId')
     next_group_id = next_question.get('groupId')
-    return not (group_id or next_group_id) or bool(group_id and group_id == next_group_id)
+    if group_id or next_group_id:
+        return bool(group_id and group_id == next_group_id)
+    # Older imports have no groupId. Distinct nonempty block instructions or
+    # contexts are an unambiguous boundary; missing metadata stays compatible.
+    for field in ('instruction', 'groupContext'):
+        current = str(question.get(field) or '').strip()
+        following = str(next_question.get(field) or '').strip()
+        if current and following and current != following:
+            return False
+    return True
 
 
 def scoring_unit_count(questions):

@@ -287,7 +287,7 @@
                   if (q.type === 'CHOICE_MULTIPLE') {
                       let j = i + 1;
                       const sharedIds = [q.id];
-                      while (j < group.questions.length && group.questions[j].type === 'CHOICE_MULTIPLE' && JSON.stringify(group.questions[j].options) === JSON.stringify(q.options)) {
+                      while (j < group.questions.length && sameChoiceMultipleGroup(q, group.questions[j])) {
                           sharedIds.push(group.questions[j].id);
                           j++;
                       }
@@ -378,7 +378,7 @@ if (q.type === "DRAG_DROP_HEADING") {
                                       (() => {
                                           const hasBlankInText = (q.text || "").includes("___") || (q.text || "").includes("…") || (q.text || "").includes("____");
                                           return hasBlankInText ? (
-                                              <input type="text" className={`idp-inline-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={firstGlobalIdx.toString()} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => e.target.classList.toggle('filled', !!e.target.value)} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{ textAlign: 'center', width: rInputW }} />
+                                              <input type="text" className={`idp-inline-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={firstGlobalIdx.toString()} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => { e.target.classList.toggle('filled', !!e.target.value); handleAnswerChange(q.id, e.target.value, "BLANK"); }} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{ textAlign: 'center', width: rInputW }} />
                                           ) : null;
                                       })()
                                   )}
@@ -397,7 +397,7 @@ if (q.type === "DRAG_DROP_HEADING") {
                           
                           <div style={{ marginLeft: (isFillBlank || isDragDrop) ? 0 : 40, marginTop: 8 }}>
                               {q.type === "BLANK" && !isTFNGQuestion && !isYNNGQuestion && !isInjectedIntoContext && !isInlineInjected && !(q.text || "").includes("___") && !(q.text || "").includes("____") && (
-                                  <input type="text" className={`idp-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={`${firstGlobalIdx}`} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => e.target.classList.toggle('filled', !!e.target.value)} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{maxWidth: rInputW, marginTop: 4, textAlign: 'center', borderRadius: '3px'}} />
+                                  <input type="text" className={`idp-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={`${firstGlobalIdx}`} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => { e.target.classList.toggle('filled', !!e.target.value); handleAnswerChange(q.id, e.target.value, "BLANK"); }} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{maxWidth: rInputW, marginTop: 4, textAlign: 'center', borderRadius: '3px'}} />
                               )}
                               
                               {(q.type === "CHOICE" || isTFNGQuestion || isYNNGQuestion) && (
@@ -1891,9 +1891,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                e.target.setAttribute('data-dirty', 'true');
                                e.target.classList.toggle('filled', !!e.target.value); // viền xanh ngay khi gõ
                                const qid = e.target.dataset.qid;
-                               const val = e.target.value;
-                               if ((window as any)[`debounce_${qid}`]) clearTimeout((window as any)[`debounce_${qid}`]);
-                               (window as any)[`debounce_${qid}`] = setTimeout(() => { handleAnswerChange(qid, val, "BLANK"); }, 400);
+                               if (qid) handleAnswerChange(qid, e.target.value, "BLANK");
                            }
                        }}
                        onBlur={(e: any) => {
@@ -2326,6 +2324,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                               type="text"
                                               className={`idp-inline-input inline-blank-input ${isAnsweredFlow ? 'filled' : ''}`}
                                               data-answer-input="true"
+                                              data-qid={q.id}
                                               autoComplete="off"
                                               spellCheck={false}
                                               autoCorrect="off"
@@ -3083,7 +3082,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                                      const q = grp.questions[i];
                                                      if (q.type === 'CHOICE_MULTIPLE') {
                                                          let j = i + 1; const sharedIds = [q.id];
-                                                         while (j < grp.questions.length && grp.questions[j].type === 'CHOICE_MULTIPLE' && JSON.stringify(grp.questions[j].options) === JSON.stringify(q.options)) { sharedIds.push(grp.questions[j].id); j++; }
+                                                         while (j < grp.questions.length && sameChoiceMultipleGroup(q, grp.questions[j])) { sharedIds.push(grp.questions[j].id); j++; }
                                                          if (sharedIds.length > 1) {
                                                              const lastQ = grp.questions[j - 1];
                                                              const startNo = getQuizQuestionNumber(allQs, q.id);
@@ -3230,6 +3229,10 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                              }
                          });
                      });
+                     flowStepNoteSources(activeExam?.questions || [], (q: any) =>
+                         Math.max(0, navGroups.findIndex(g => g.questions.some((item: any) => item.id === q.id))))
+                         .forEach(source => scanHtml(source.html, { secIdx: source.secIdx, qid: source.qid,
+                             field: source.field, optIndex: null, keyBase: `${source.qid}:${source.field}` }));
                      // LƯỚI AN TOÀN: note đang hiển thị trên DOM nhưng chưa lọt vào state (vd bài đọc) -> vẫn hiện trong panel
                      const stateKeys = new Set(notes.map(n2 => n2.noteId ? `id:${n2.noteId}` : `legacy:${n2.snippet}||${n2.note}`));
                      Array.from(document.querySelectorAll('.exam-content-block .student-note-hl')).forEach((el, di) => {
@@ -3288,6 +3291,9 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                          const diagramField = /^diagramTextBoxes:([^:]+)(?::(\d+))?$/.exec(n.field);
                          const diagramBoxText = diagramField ? String(((srcQ as any)?.diagramTextBoxes || []).find((box: any) => String(box?.id || '') === diagramField[1])?.text || '') : '';
                          const flowField = /^flowText:([^:]+):(before|after)$/.exec(n.field);
+                         const flowStepField = /^flowStep:(\d+)$/.exec(n.field);
+                         const flowStepHtml = flowStepField
+                             ? flowStepNoteHtml(srcQ, Number(flowStepField[1])) : '';
                          const flowQText = flowField ? String(srcQ?.text || '') : '';
                          const flowMarkerMatch = flowField ? (flowQText.match(/\[(\d+)\](?:\s*(?:_{2,}|\.{3,}|…+))?/) || flowQText.match(/_{2,}|\.{4,}|…+/)) : null;
                          const flowPartText = flowField && flowMarkerMatch && flowMarkerMatch.index !== undefined
@@ -3295,9 +3301,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                              : flowQText;
                          const src = n.field === 'passage'
                              ? (secList ? (secList[n.secIdx]?.passage || '') : (activeExam?.passage || ''))
-                             : (diagramField ? (diagramField[2] === undefined ? diagramBoxText : (diagramBoxText.split(/(\[\d+\])/g)[Number(diagramField[2])] || ''))
-                             : (flowField ? flowPartText
-                             : (n.field === 'options' ? String(((srcQ as any)?.options || [])[n.optIndex!] || '') : String((srcQ as any)?.[n.field] || ''))));
+                             : diagramField ? (diagramField[2] === undefined ? diagramBoxText : (diagramBoxText.split(/(\[\d+\])/g)[Number(diagramField[2])] || ''))
+                             : flowField ? flowPartText
+                             : flowStepField ? flowStepHtml
+                             : n.field === 'options' ? String(((srcQ as any)?.options || [])[n.optIndex!] || '')
+                             : String((srcQ as any)?.[n.field] || '');
                          if (!src) return;
                          _tmp.innerHTML = annotationHTML(src);
                          const spans = n.noteId

@@ -54,6 +54,7 @@
             const getBuilderGroups = () => {
                 if (!editingQuiz || !editingQuiz.questions) return [];
                 const qs = editingQuiz.questions;
+                const sectionById = getQuestionSectionMap(editingQuiz);
                 const builderGroups: any[] = [];
                 for (let i = 0; i < qs.length; i++) {
                     const q = qs[i];
@@ -67,7 +68,8 @@
                                && (qs[j].instruction || "") === (q.instruction || "")
                                && (q.type !== 'MAP_DRAG' || resolveQuestionMapUrl(qs[j]) === resolveQuestionMapUrl(q))
                                && (q.type !== 'DIAGRAM_LABEL' || String(qs[j].diagramImageUrl || '') === String(q.diagramImageUrl || ''))) {
-                            if ((q.type === 'CHOICE_MULTIPLE' || q.type === 'MATCHING') && JSON.stringify(qs[j].options || []) !== JSON.stringify(q.options || [])) break;
+                            if (q.type === 'CHOICE_MULTIPLE' && !sameChoiceMultipleGroup(q, qs[j], sectionById)) break;
+                            if (q.type === 'MATCHING' && JSON.stringify(qs[j].options || []) !== JSON.stringify(q.options || [])) break;
                             sharedQs.push(qs[j]);
                             j++;
                         }

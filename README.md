@@ -6,9 +6,13 @@ The pre-test screen labels Listening, Reading, Writing and Integrated from the d
 
 Flow-chart text can be selected across multiple nodes while arrows and answer inputs stay in place. Exam Builder compares saved exam content after normalization and keeps edits made during an in-flight save marked as unsaved. DOCX `[CHOICE]` imports require a valid answer marker. See [current audit findings](docs/audit/FINDINGS_REGISTER.md) for remaining release checks.
 
+Reading gap answers are journaled locally as they are typed and restored only for the same learner, exam and attempt after a reload. Static Flow-chart notes appear in the Notes panel. Teacher controls follow the signed Firebase `teacher` claim; a cached empty workspace waits for server confirmation before showing totals. Vocab Blitz rewards are calculated from a server-created run and answer transcript. If the reward service is unavailable, students can still play but the run cannot earn coins; a banked run can queue for later sync.
+
 ### IELTS question counts
 
 For Listening/Reading/Integrated, the displayed total and passage ranges count **scoring units**, not stored question objects. A single `CHOICE_MULTIPLE` object with three distinct correct options represents three numbered IELTS questions and up to three raw-score points; the object and saved answer remain single. The student content API exposes `scoringUnitCount` for this question without exposing the answer key, so the real exam permits three selections and displays the same 40-question total as teacher preview and Exam Builder. `src/questionCounting.ts` is the frontend source for question weights, numbering, answered progress and multiple-selection partial credit. Legacy imported answer keys using letters remain supported. Quest question selection still uses object counts because it selects stored records; do not substitute scoring-unit counts into subset bounds without updating the matching server contract. Existing result scores/totals are not rewritten.
+
+New DOCX `[CHOICE_MULTIPLE]` blocks carry a stable `groupId` so adjacent groups using the same option bank remain separate in the editor, exam room and scorer. Older blocks without IDs are split when their instructions or contexts clearly differ; truly identical legacy blocks require teacher review or reimport because their original boundary cannot be inferred.
 
 IELTS OS là ứng dụng web quản lý việc dạy, luyện tập và thi IELTS trên máy tính. Giáo viên quản lý học viên, lịch học, học phí, thư viện đề, giao bài và chấm Writing; học viên làm bài Listening/Reading/Writing/Integrated, xem kết quả và giải thích AI, học từ vựng và hoàn thành Quest. Gói kỳ thi thật điều phối nhiều bài thi theo thứ tự, lịch và chính sách do giáo viên cấu hình.
 

@@ -7,7 +7,7 @@ import { startAnswerDrag, endAnswerDrag, validAnswerTarget, answerBankAt, feedba
 import './answerDrag.css';
 import { initializeApp } from "firebase/app";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, deleteDoc, doc, getDocFromServer, getDocsFromServer, onSnapshot, runTransaction, setDoc, writeBatch } from "firebase/firestore";
-import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, type User } from "firebase/auth";
+import { getAuth, getIdTokenResult, signInWithEmailAndPassword, signOut, onAuthStateChanged, type User } from "firebase/auth";
 import { getStorage, ref as storageRef, uploadBytesResumable } from "firebase/storage";
 import {
   deriveQuestProgress,
@@ -28,9 +28,12 @@ import type {
 import { studentMergeCandidates } from "./syncSafety";
 import { workspaceShapeValid, mayReplayWorkspaceMutation } from "./workspaceSafety";
 import { migrateCatalogTransaction } from "./catalogMigration";
-import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes } from "./questionCounting";
+import { countAnsweredPoints, countQuestionPoints, getChoiceMultipleOutcome, getQuestionPointCount, getQuestionSectionMap, getQuizQuestionNumber, getQuizQuestionLabel, getQuizScoringGroups, normalizeChoiceMultipleIndexes, sameChoiceMultipleGroup } from "./questionCounting";
 import { examInstructionLabel } from "./examInstruction";
 import { examEditorContentJson, reconcileExamEditorSave } from "./examEditorState";
+import { clearExamAnswerJournal, mergeExamAnswerJournal, writeExamAnswerJournal } from "./examAnswerJournal";
+import { flowStepNoteHtml, flowStepNoteSources } from "./flowStepNotes";
+import { shouldWaitForWorkspaceServer } from "./workspaceCacheGate";
 import { markEligibleSelection } from "./selectionHighlight";
 import {
   fetchStudentBootstrap,
@@ -95,7 +98,6 @@ try {
 const auth = getAuth(app);
 const storage = getStorage(app);
 const getApiBase = () => ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname) ? "http://localhost:8000" : "";
-const isTeacherEmail = (email: string | null | undefined) => String(email || "").trim().toLowerCase().endsWith("@ielts.os");
 const getAuthHeaders = async (extra: Record<string, string> = {}): Promise<Record<string, string>> => {
   try {
     const token = auth.currentUser ? await auth.currentUser.getIdToken() : "";
@@ -3165,7 +3167,7 @@ const SevererScene = React.forwardRef<SevererHandle, {}>((_props, ref) => {
 // Lõi: nối nghĩa ↔ từ = đòn đánh; vỏ roguelike: ante leo thang + mutator + bank/push + boss + glyph.
 // Đúng/sai feed thẳng SRS (onReview). Chốt run = coins (onAward, cha giới hạn 3 lượt thưởng/ngày).
 // ==========================================
-const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
+const VocabBlitz = ({ cards, C, onReview, onStart, onAward, awardsLeft = 0, rewardRequired = false }: any) => {
     const T = {
         bg: '#08090C', deep: '#050609', glass: 'rgba(255,255,255,0.045)', glass2: 'rgba(255,255,255,0.025)',
         core: 'rgba(10,12,17,0.72)', line: 'rgba(255,255,255,0.10)', line2: 'rgba(255,255,255,0.055)',
@@ -3194,6 +3196,12 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
     const [muted, setMuted] = React.useState(false);
     const [hit, setHit] = React.useState<'' | 'good' | 'bad'>('');
     const [bossHit, setBossHit] = React.useState(0); // số đòn đã trúng boss act hiện tại
+    const [starting, setStarting] = React.useState(false);
+    const [rewardUnavailable, setRewardUnavailable] = React.useState(false);
+    const [secureRun, setSecureRun] = React.useState<any>(null);
+    const [secureStep, setSecureStep] = React.useState(0);
+    const transcriptRef = React.useRef<Array<{challengeId: string; token: string}>>([]);
+    const startingRef = React.useRef(false);
     const lockRef = React.useRef(false);
     const mutedRef = React.useRef(false);
     const sceneRef = React.useRef<SevererHandle>(null);
@@ -3345,7 +3353,33 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
         return { ...buildWave(mut, a, tc), mut, boss, waves, waveIdx: 0, tc, bossMax: tc * waves };
     };
 
-    const beginRun = () => {
+    const beginRun = async () => {
+        if (startingRef.current) return;
+        startingRef.current = true;
+        setStarting(true);
+        let challengeRun: any = null;
+        try {
+            challengeRun = awardsLeft > 0 && onStart ? await onStart(pool.slice(0, 40)) : null;
+            if (challengeRun && (!challengeRun.runId || !Array.isArray(challengeRun.challenges)
+                || challengeRun.challenges.length < 4)) challengeRun = null;
+            if (challengeRun && !challengeRun.challenges.every((challenge: any) => {
+                const reverse = challenge?.mode === 'REVERSE';
+                const card = pool.find((item: any) => String(reverse ? item.word : item.meaning).trim().toLowerCase()
+                    === String(challenge?.prompt || '').trim().toLowerCase());
+                const answer = String(card ? (reverse ? card.meaning : card.word) : '').trim().toLowerCase();
+                return answer && Array.isArray(challenge?.options) && challenge.options.some((option: any) =>
+                    String(option?.text || '').trim().toLowerCase() === answer && typeof option?.token === 'string');
+            })) challengeRun = null;
+        } catch (error) {
+            console.warn('Vocabulary reward challenge unavailable:', error);
+        } finally {
+            startingRef.current = false;
+            setStarting(false);
+        }
+        setSecureRun(challengeRun);
+        setSecureStep(0);
+        transcriptRef.current = [];
+        setRewardUnavailable(rewardRequired && awardsLeft > 0 && !challengeRun);
         unlockAudio();
         sMut(); startBed(); lockRef.current = false; sceneRef.current?.revive();
         setAnte(1); setPot(0); setInteg(3); setChain(0); setConsumed({}); setTIdx(0); setBossHit(0);
@@ -3353,15 +3387,27 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
         setWrongKey(''); setLinkKey(''); setHit(''); setRound(makeRound(1)); setPhase('playing');
     };
     const nextRound = () => { const a = ante + 1; sMut(); startBed(); sceneRef.current?.revive(); setAnte(a); setTIdx(0); setConsumed({}); setChain(0); setBossHit(0); setWrongKey(''); setLinkKey(''); lockRef.current = false; setRound(makeRound(a)); setPhase('playing'); };
-    const bankRun = () => { sBank(); stopBed(); onAward && onAward(pot); setPhase('idle'); };
+    const bankRun = () => {
+        sBank(); stopBed();
+        onAward && onAward(pot, secureRun ? { runId: secureRun.runId, transcript: [...transcriptRef.current] } : null);
+        setPhase('idle');
+    };
 
-    const target = round ? round.targets[tIdx] : null;
-    const answer = target ? String(round.reverse ? target.meaning : target.word).toLowerCase() : '';
-    const prompt = round && round.prompts ? round.prompts[tIdx] : '';
+    const secureChallenge = secureRun?.challenges?.[secureStep];
+    const secureReverse = secureChallenge?.mode === 'REVERSE';
+    const secureTarget = secureChallenge ? pool.find((card: any) =>
+        String(secureReverse ? card.word : card.meaning).trim().toLowerCase() ===
+        String(secureChallenge.prompt).trim().toLowerCase()) : null;
+    const target = secureChallenge ? secureTarget : (round ? round.targets[tIdx] : null);
+    const answer = target ? String((secureChallenge ? secureReverse : round?.reverse) ? target.meaning : target.word).toLowerCase() : '';
+    const prompt = secureChallenge?.prompt ?? (round && round.prompts ? round.prompts[tIdx] : '');
 
     const onTile = (tile: any) => {
         if (lockRef.current || phase !== 'playing' || consumed[tile.key]) return;
         const correct = tile.value.toLowerCase() === answer;
+        if (secureChallenge && tile.token) {
+            transcriptRef.current.push({ challengeId: secureChallenge.id, token: tile.token });
+        }
         if (correct) {
             lockRef.current = true;
             setLinkKey(tile.key); setHit('good'); window.setTimeout(() => setHit(''), 320);
@@ -3370,6 +3416,7 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
             sLink(chain); setChain(c => c + 1);
             onReview && onReview(target.id, true);
             window.setTimeout(() => {
+                if (secureChallenge) setSecureStep((step: number) => step + 1);
                 setConsumed(p => ({ ...p, [tile.key]: true })); setLinkKey('');
                 if (tIdx + 1 >= round.targets.length) {
                     if (round.waveIdx + 1 < round.waves) {
@@ -3511,8 +3558,8 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
                     <span>3 SLIPS = OVER</span><span style={{ color: T.line }}>/</span><span>BEAT THE FRAY</span><span style={{ color: T.line }}>/</span><span>BANK · PUSH</span>
                 </div>
                 {enough ? (
-                    <button className="thx-cta" onClick={beginRun} style={{ display: 'inline-flex', alignItems: 'center', gap: 14, background: T.ink, color: T.deep, border: 'none', padding: '13px 16px 13px 26px', borderRadius: 999, fontWeight: 700, fontSize: 15, boxShadow: `0 14px 34px -14px ${T.teal}` }}>
-                        Start run
+                    <button className="thx-cta" onClick={beginRun} disabled={starting} style={{ display: 'inline-flex', alignItems: 'center', gap: 14, background: T.ink, color: T.deep, border: 'none', padding: '13px 16px 13px 26px', borderRadius: 999, fontWeight: 700, fontSize: 15, boxShadow: `0 14px 34px -14px ${T.teal}` }}>
+                        {starting ? 'Preparing run…' : 'Start run'}
                         <span style={{ width: 34, height: 34, borderRadius: 999, background: T.deep, color: T.teal, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Ico name="arrowRight" size={16} /></span>
                     </button>
                 ) : (
@@ -3525,19 +3572,20 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
 
     // ---------- INTERSTITIAL (Bank / Push) ----------
     if (phase === 'inter') {
-        const willReward = awardsLeft > 0;
+        const willReward = awardsLeft > 0 && (!rewardRequired || Boolean(secureRun));
+        const verifiedCoins = Math.min(30, secureStep * 3);
         return Shell(
             <div className="thx-pop" style={{ textAlign: 'center', padding: '22px 6px 16px' }}>
                 <div className="thx-eyebrow" style={{ color: T.emerald }}>Ante {ante} · The Severer reels</div>
                 <div style={{ fontSize: 12.5, color: T.faint, fontStyle: 'italic', maxWidth: 320, margin: '12px auto 0', lineHeight: 1.55 }}>{loreFor(ante + 1)}</div>
                 <div style={{ fontFamily: T.fMono, fontSize: 12, color: T.sub, marginTop: 16 }}>+{lastReward} to the pot</div>
                 <div style={{ fontFamily: T.fDisp, fontSize: 56, fontWeight: 700, lineHeight: 1, margin: '4px 0 2px', letterSpacing: '-0.02em' }}>{pot}</div>
-                <div className="thx-eyebrow" style={{ marginBottom: 22 }}>points in the pot</div>
+                <div className="thx-eyebrow" style={{ marginBottom: 22 }}>game points · coin reward shown below</div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, maxWidth: 420, margin: '0 auto' }}>
                     <button className="thx-cta thx-bezel" onClick={bankRun} style={{ textAlign: 'left', border: `1px solid ${T.emerald}55` }}>
                         <div className="thx-core" style={{ padding: '14px 16px' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: T.emerald, fontWeight: 700, fontSize: 15 }}><Ico name="download" size={15} /> Bank</div>
-                            <div style={{ fontFamily: T.fMono, fontSize: 11, color: T.sub, marginTop: 5 }}>{willReward ? `+${pot} OS Coins, end run` : 'no rewards left — 0 coins'}</div>
+                            <div style={{ fontFamily: T.fMono, fontSize: 11, color: T.sub, marginTop: 5 }}>{willReward ? (rewardRequired ? `Up to ${verifiedCoins} OS Coins · verified when banked` : `+${Math.min(30, pot)} OS Coins, end run`) : 'no verified reward · 0 coins'}</div>
                         </div>
                     </button>
                     <button className="thx-cta thx-bezel" onClick={nextRound} style={{ textAlign: 'left', border: `1px solid ${T.violet}55` }}>
@@ -3581,18 +3629,26 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
                 <div className="thx-eyebrow" style={{ color: T.rose }}>Run over</div>
                 <div style={{ fontFamily: T.fDisp, fontSize: 40, fontWeight: 700, margin: '12px 0 2px', color: T.ink }}>Threads snapped</div>
                 <div style={{ fontSize: 13.5, color: T.sub, maxWidth: 300, margin: '0 auto', lineHeight: 1.6 }}>You reached <b style={{ color: T.ink }}>ante {ante}</b> and lost the <b style={{ color: T.faint, textDecoration: 'line-through' }}>{pot}</b>-point pot. Should have banked sooner.</div>
-                <button className="thx-cta" onClick={beginRun} style={{ marginTop: 24, display: 'inline-flex', alignItems: 'center', gap: 12, background: T.ink, color: T.deep, border: 'none', padding: '12px 14px 12px 24px', borderRadius: 999, fontWeight: 700, fontSize: 15 }}>
-                    New run <span style={{ width: 32, height: 32, borderRadius: 999, background: T.deep, color: T.teal, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Ico name="refresh" size={15} /></span>
+                <button className="thx-cta" onClick={beginRun} disabled={starting} style={{ marginTop: 24, display: 'inline-flex', alignItems: 'center', gap: 12, background: T.ink, color: T.deep, border: 'none', padding: '12px 14px 12px 24px', borderRadius: 999, fontWeight: 700, fontSize: 15 }}>
+                    {starting ? 'Preparing run…' : 'New run'} <span style={{ width: 32, height: 32, borderRadius: 999, background: T.deep, color: T.teal, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}><Ico name="refresh" size={15} /></span>
                 </button>
             </div>
         );
     }
 
     // ---------- PLAYING ----------
-    const M = MUTATORS[round.mut];
-    const reverse = round.reverse;
+    const displayMode = secureChallenge?.mode || round.mut;
+    const M = MUTATORS[displayMode] || MUTATORS.NONE;
+    const reverse = secureChallenge ? secureReverse : round.reverse;
+    const displayedTiles = secureChallenge
+        ? secureChallenge.options.map((option: any) => ({ key: option.token, token: option.token,
+            value: String(option.text), display: String(option.text) }))
+        : round.tiles;
     return Shell(
         <div>
+            {rewardUnavailable && <div role="status" style={{ color: T.amber, fontSize: 12, marginBottom: 12 }}>
+                Reward verification is unavailable. You can still play; this run will not earn coins.
+            </div>}
             {/* HUD */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
@@ -3671,7 +3727,7 @@ const VocabBlitz = ({ cards, C, onReview, onAward, awardsLeft = 0 }: any) => {
 
             {/* Tiles */}
             <div style={{ display: 'grid', gridTemplateColumns: reverse ? '1fr' : '1fr 1fr', gap: 9 }}>
-                {round.tiles.map((tile: any, i: number) => {
+                {displayedTiles.map((tile: any, i: number) => {
                     const dim = !!consumed[tile.key];
                     const cls = 'thx-tile thx-enter' + (dim ? ' dim' : '') + (wrongKey === tile.key ? ' wrong' : '') + (linkKey === tile.key ? ' link' : '') + (lockRef.current ? ' lock' : '');
                     return (
@@ -6697,7 +6753,9 @@ useEffect(() => {
   }, [i18n.language]);
 
   useEffect(() => {
+    let disposed = false;
     const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setAuthChecking(true);
       if (accountEpochRef.current.uid !== (user?.uid || "")) {
           accountEpochRef.current = { uid: user?.uid || "", epoch: accountEpochRef.current.epoch + 1 };
           serverWorkspaceReadyRef.current = false; setServerHydrated(false);
@@ -6724,13 +6782,24 @@ useEffect(() => {
       setCurrentUser(user);
       if (user) {
           (window as any).__ielts_user_id = user.email;
-          setUserRole(isTeacherEmail(user.email) ? "TEACHER" : "STUDENT");
+          setUserRole(null);
+          const epoch = accountEpochRef.current.epoch;
+          void getIdTokenResult(user).then(token => {
+              if (disposed || accountEpochRef.current.epoch !== epoch || auth.currentUser?.uid !== user.uid) return;
+              setUserRole(token.claims.teacher === true ? "TEACHER" : "STUDENT");
+              setHydrationError("");
+              setAuthChecking(false);
+          }).catch(error => {
+              if (disposed || accountEpochRef.current.epoch !== epoch || auth.currentUser?.uid !== user.uid) return;
+              console.warn("Could not verify account role:", error);
+              setHydrationError("Không thể xác minh quyền tài khoản. Hãy thử kết nối lại.");
+              setAuthChecking(false);
+          });
           try { localStorage.setItem('ielts_last_login', new Date(getRealTime()).toLocaleString('vi-VN')); } catch { setStorageWarning(true); }
           setLoginLoading(false);
-      } else { setUserRole(null); }
-      setAuthChecking(false);
+      } else { setUserRole(null); setAuthChecking(false); }
     });
-    return () => unsubAuth();
+    return () => { disposed = true; unsubAuth(); };
   }, []);
 
   useEffect(() => {
@@ -6894,19 +6963,42 @@ const mergeMyPermanents = (prev: any, incoming: any[]) => {
   } catch (e) { return incoming; }
 };
 
+let emptyCacheTimer: number | null = null;
+const clearEmptyCacheWait = () => {
+  if (emptyCacheTimer !== null) window.clearTimeout(emptyCacheTimer);
+  emptyCacheTimer = null;
+};
+const waitForWorkspaceServer = () => {
+  setLoaded(false);
+  if (emptyCacheTimer !== null) return;
+  emptyCacheTimer = window.setTimeout(() => {
+    emptyCacheTimer = null;
+    if (isCurrentAccount() && !serverWorkspaceReadyRef.current) {
+      setHydrationError("Dữ liệu trên thiết bị chưa được xác nhận. Chưa thể hiển thị số liệu; hãy kiểm tra kết nối và thử lại.");
+    }
+  }, 6000);
+};
 const applyWorkspaceSnapshot = (snap: any) => {
   if (!isCurrentAccount()) return;
   if (!snap.exists()) {
+    if (snap.metadata?.fromCache && !serverWorkspaceReadyRef.current) { waitForWorkspaceServer(); return; }
+    clearEmptyCacheWait();
     if (!snap.metadata?.fromCache) { serverWorkspaceReadyRef.current = false; setServerHydrated(false); }
     if (!snap.metadata?.fromCache) setHydrationError("Không tìm thấy workspace trên máy chủ. Hãy liên hệ quản trị viên; dữ liệu trên thiết bị được giữ nguyên.");
     return;
   }
   const workspaceData = snap.data();
   if (!workspaceShapeValid(workspaceData)) {
+    clearEmptyCacheWait();
     if (!snap.metadata?.fromCache) { serverWorkspaceReadyRef.current = false; setServerHydrated(false); }
     if (!snap.metadata?.fromCache) setHydrationError("Dữ liệu workspace chưa hợp lệ. Hệ thống đã chặn ghi để bảo vệ dữ liệu.");
     return;
   }
+  if (shouldWaitForWorkspaceServer(workspaceData, !!snap.metadata?.fromCache, serverWorkspaceReadyRef.current)) {
+    waitForWorkspaceServer();
+    return;
+  }
+  clearEmptyCacheWait();
   if (!snap.metadata?.fromCache && !snap.metadata?.hasPendingWrites) {
     serverWorkspaceReadyRef.current = true;
     setServerHydrated(true);
@@ -7084,6 +7176,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
 
     const onWorkspaceError = (error: any) => {
       if (!isCurrentAccount()) return;
+      clearEmptyCacheWait();
       serverWorkspaceReadyRef.current = false; setServerHydrated(false);
       setHydrationError(error?.code === "permission-denied"
         ? "Tài khoản chưa có quyền tải workspace. Dữ liệu trên thiết bị chưa bị xóa."
@@ -7114,6 +7207,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
 
     return () => {
       disposed = true;
+      clearEmptyCacheWait();
       unsub();
       unsubQuizzes();
       unsubLive();
@@ -7359,6 +7453,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
               if (bannedIps.includes(studentIp)) {
                   alert("ACCESS DENIED. Your IP has been banned from taking exams.");
                   localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+                  if (currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
                   return;
               }
               const now = getRealTime();
@@ -7394,7 +7489,8 @@ const applyWorkspaceSnapshot = (snap: any) => {
                           setRealExamSession(restoredSession);
                           persistRealExamSession(restoredSession);
                       }
-                      setExamAnswers(saved.answers || {});
+                      setExamAnswers(mergeExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser?.uid}`,
+                          String(saved.quiz?.id || ''), Number(saved.startTime), saved.answers || {}));
                       setFlaggedQuestions(saved.flags || []); 
                       setExamStartTime(saved.startTime); 
                       setExamTimeLeft(timeLeft); 
@@ -7419,6 +7515,7 @@ const applyWorkspaceSnapshot = (snap: any) => {
                   } else {
                   alert("Exam in progress expired and auto-submitted.");
                   localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+                  if (currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
               }
           }
       }
@@ -11904,6 +12001,10 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       activeExam?.questions?.find((item: any) => String(item?.id || "") === String(questionId))
       || activeExam?.sections?.flatMap((section: any) => section?.questions || []).find((item: any) => String(item?.id || "") === String(questionId));
     const nextAnswer = question?.type === "MATCHING" ? resolveMatchingAnswerText(question, answer) : answer;
+    if (_type === "BLANK" && userRole === "STUDENT" && !isPreview && currentUser?.uid && activeExam?.id) {
+      writeExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`,
+        String(activeExam.id), Number(examStartTime), questionId, String(nextAnswer ?? ''));
+    }
     setExamAnswers(prev => ({...prev, [questionId]: nextAnswer}));
     if (!activeExam || !isWritingQuiz(activeExam)) {
       setSaveStatus("Saving...");
@@ -12165,6 +12266,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       }
 
       setExamAnswers({});
+      if (!isPreviewMode && currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
       if (isWritingQuiz(quizToLoad)) {
           const sessionKey = `ielts_writing_active_${String(currentUser?.email || "preview").toLowerCase()}_${quizToLoad.id}`;
           let attemptId = serverAttemptId;
@@ -12202,6 +12304,14 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       
       setPendingExamState(null);
       setActiveExam(quizToLoad);
+      if (!isPreviewMode && currentUser?.email && !delayTimerUntilAudioPlay) {
+          try {
+              localStorage.setItem(`ielts_os_exam_state_${currentUser.email}`, JSON.stringify({
+                  quiz: quizToLoad, startTime: now, answers: {}, flags: [], cheatCount: 0,
+                  qNotes: {}, scratchpad: "", crossed: {}, audioTime: 0, audioStatus: "IDLE",
+              }));
+          } catch { setStorageWarning(true); }
+      }
       setCurrentSectionIndex(0); // Reset Tab khi mở đề mới
       
       if (document.documentElement.requestFullscreen && !isPreviewMode && !isPracticeQuiz(quizToLoad)) {
@@ -12457,6 +12567,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
               activeAttemptPasscodeRef.current = "";
 
               localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+              if (currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
               if (writingExam && writingAttemptIdRef.current) {
                   const wId = writingAttemptIdRef.current;
                   try {
@@ -12747,6 +12858,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
       }
 
       localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+      if (currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
       if (writingExam && writingAttemptIdRef.current) {
           const attemptId = writingAttemptIdRef.current;
           try {
@@ -12854,6 +12966,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     const questContext = exam.questContext;
     const writingExam = isWritingQuiz(exam);
     localStorage.removeItem(`ielts_os_exam_state_${currentUser?.email}`);
+    if (currentUser?.uid) clearExamAnswerJournal(localStorage, `ielts_os_exam_input_${currentUser.uid}`);
     if (writingExam && writingAttemptIdRef.current) {
       const attemptId = writingAttemptIdRef.current;
       try {
@@ -13942,7 +14055,21 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
 
       if (hydrationError) return <main role="alert" aria-live="assertive" style={{ maxWidth: 640, margin: '12vh auto', padding: 28, fontFamily: 'Inter, sans-serif' }}>
         <h1 style={{ fontSize: 22 }}>Chưa tải được workspace</h1><p>{hydrationError}</p>
-        <button onClick={() => { setHydrationError(""); setWorkspaceRetry(n => n + 1); }}>Thử kết nối lại</button>
+        <button onClick={() => {
+          if (currentUser && !userRole) {
+            const epoch = accountEpochRef.current.epoch;
+            setAuthChecking(true);
+            void getIdTokenResult(currentUser, true).then(token => {
+              if (accountEpochRef.current.epoch !== epoch || auth.currentUser?.uid !== currentUser.uid) return;
+              setUserRole(token.claims.teacher === true ? "TEACHER" : "STUDENT");
+              setHydrationError("");
+            }).catch(() => {
+              if (accountEpochRef.current.epoch === epoch) setHydrationError("Không thể xác minh quyền tài khoản. Hãy thử kết nối lại.");
+            }).finally(() => {
+              if (accountEpochRef.current.epoch === epoch) setAuthChecking(false);
+            });
+          } else { setHydrationError(""); setWorkspaceRetry(n => n + 1); }
+        }}>Thử kết nối lại</button>
         {storageWarning && <p>Trình duyệt đang hạn chế lưu trữ. Giữ tab này và liên hệ giáo viên trước khi tải lại.</p>}
       </main>;
       if (!loaded) return renderBootScreen('sync');
@@ -19219,7 +19346,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
                   if (q.type === 'CHOICE_MULTIPLE') {
                       let j = i + 1;
                       const sharedIds = [q.id];
-                      while (j < group.questions.length && group.questions[j].type === 'CHOICE_MULTIPLE' && JSON.stringify(group.questions[j].options) === JSON.stringify(q.options)) {
+                      while (j < group.questions.length && sameChoiceMultipleGroup(q, group.questions[j])) {
                           sharedIds.push(group.questions[j].id);
                           j++;
                       }
@@ -19310,7 +19437,7 @@ if (q.type === "DRAG_DROP_HEADING") {
                                       (() => {
                                           const hasBlankInText = (q.text || "").includes("___") || (q.text || "").includes("…") || (q.text || "").includes("____");
                                           return hasBlankInText ? (
-                                              <input type="text" className={`idp-inline-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={firstGlobalIdx.toString()} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => e.target.classList.toggle('filled', !!e.target.value)} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{ textAlign: 'center', width: rInputW }} />
+                                              <input type="text" className={`idp-inline-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={firstGlobalIdx.toString()} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => { e.target.classList.toggle('filled', !!e.target.value); handleAnswerChange(q.id, e.target.value, "BLANK"); }} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{ textAlign: 'center', width: rInputW }} />
                                           ) : null;
                                       })()
                                   )}
@@ -19329,7 +19456,7 @@ if (q.type === "DRAG_DROP_HEADING") {
                           
                           <div style={{ marginLeft: (isFillBlank || isDragDrop) ? 0 : 40, marginTop: 8 }}>
                               {q.type === "BLANK" && !isTFNGQuestion && !isYNNGQuestion && !isInjectedIntoContext && !isInlineInjected && !(q.text || "").includes("___") && !(q.text || "").includes("____") && (
-                                  <input type="text" className={`idp-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={`${firstGlobalIdx}`} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => e.target.classList.toggle('filled', !!e.target.value)} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{maxWidth: rInputW, marginTop: 4, textAlign: 'center', borderRadius: '3px'}} />
+                                  <input type="text" className={`idp-input ${(examAnswers[q.id] as string) ? 'filled' : ''} ${examCurrentQId === q.id ? 'idp-current-gap' : ''}`} data-answer-input="true" autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off" inputMode="text" aria-autocomplete="none" {...({ writingsuggestions: "false" } as any)} placeholder={`${firstGlobalIdx}`} defaultValue={(examAnswers[q.id] as string) || ""} onInput={(e: any) => { e.target.classList.toggle('filled', !!e.target.value); handleAnswerChange(q.id, e.target.value, "BLANK"); }} onBlur={(e: any) => handleAnswerChange(q.id, e.target.value, "BLANK")} onKeyPress={(e: any) => { if(e.key==='Enter') handleAutoScrollNext(firstGlobalIdx, (activeExam!.questions || []).length); }} style={{maxWidth: rInputW, marginTop: 4, textAlign: 'center', borderRadius: '3px'}} />
                               )}
                               
                               {(q.type === "CHOICE" || isTFNGQuestion || isYNNGQuestion) && (
@@ -20823,9 +20950,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                e.target.setAttribute('data-dirty', 'true');
                                e.target.classList.toggle('filled', !!e.target.value); // viền xanh ngay khi gõ
                                const qid = e.target.dataset.qid;
-                               const val = e.target.value;
-                               if ((window as any)[`debounce_${qid}`]) clearTimeout((window as any)[`debounce_${qid}`]);
-                               (window as any)[`debounce_${qid}`] = setTimeout(() => { handleAnswerChange(qid, val, "BLANK"); }, 400);
+                               if (qid) handleAnswerChange(qid, e.target.value, "BLANK");
                            }
                        }}
                        onBlur={(e: any) => {
@@ -21258,6 +21383,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                               type="text"
                                               className={`idp-inline-input inline-blank-input ${isAnsweredFlow ? 'filled' : ''}`}
                                               data-answer-input="true"
+                                              data-qid={q.id}
                                               autoComplete="off"
                                               spellCheck={false}
                                               autoCorrect="off"
@@ -22015,7 +22141,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                                      const q = grp.questions[i];
                                                      if (q.type === 'CHOICE_MULTIPLE') {
                                                          let j = i + 1; const sharedIds = [q.id];
-                                                         while (j < grp.questions.length && grp.questions[j].type === 'CHOICE_MULTIPLE' && JSON.stringify(grp.questions[j].options) === JSON.stringify(q.options)) { sharedIds.push(grp.questions[j].id); j++; }
+                                                         while (j < grp.questions.length && sameChoiceMultipleGroup(q, grp.questions[j])) { sharedIds.push(grp.questions[j].id); j++; }
                                                          if (sharedIds.length > 1) {
                                                              const lastQ = grp.questions[j - 1];
                                                              const startNo = getQuizQuestionNumber(allQs, q.id);
@@ -22162,6 +22288,10 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                              }
                          });
                      });
+                     flowStepNoteSources(activeExam?.questions || [], (q: any) =>
+                         Math.max(0, navGroups.findIndex(g => g.questions.some((item: any) => item.id === q.id))))
+                         .forEach(source => scanHtml(source.html, { secIdx: source.secIdx, qid: source.qid,
+                             field: source.field, optIndex: null, keyBase: `${source.qid}:${source.field}` }));
                      // LƯỚI AN TOÀN: note đang hiển thị trên DOM nhưng chưa lọt vào state (vd bài đọc) -> vẫn hiện trong panel
                      const stateKeys = new Set(notes.map(n2 => n2.noteId ? `id:${n2.noteId}` : `legacy:${n2.snippet}||${n2.note}`));
                      Array.from(document.querySelectorAll('.exam-content-block .student-note-hl')).forEach((el, di) => {
@@ -22220,6 +22350,9 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                          const diagramField = /^diagramTextBoxes:([^:]+)(?::(\d+))?$/.exec(n.field);
                          const diagramBoxText = diagramField ? String(((srcQ as any)?.diagramTextBoxes || []).find((box: any) => String(box?.id || '') === diagramField[1])?.text || '') : '';
                          const flowField = /^flowText:([^:]+):(before|after)$/.exec(n.field);
+                         const flowStepField = /^flowStep:(\d+)$/.exec(n.field);
+                         const flowStepHtml = flowStepField
+                             ? flowStepNoteHtml(srcQ, Number(flowStepField[1])) : '';
                          const flowQText = flowField ? String(srcQ?.text || '') : '';
                          const flowMarkerMatch = flowField ? (flowQText.match(/\[(\d+)\](?:\s*(?:_{2,}|\.{3,}|…+))?/) || flowQText.match(/_{2,}|\.{4,}|…+/)) : null;
                          const flowPartText = flowField && flowMarkerMatch && flowMarkerMatch.index !== undefined
@@ -22227,9 +22360,11 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                              : flowQText;
                          const src = n.field === 'passage'
                              ? (secList ? (secList[n.secIdx]?.passage || '') : (activeExam?.passage || ''))
-                             : (diagramField ? (diagramField[2] === undefined ? diagramBoxText : (diagramBoxText.split(/(\[\d+\])/g)[Number(diagramField[2])] || ''))
-                             : (flowField ? flowPartText
-                             : (n.field === 'options' ? String(((srcQ as any)?.options || [])[n.optIndex!] || '') : String((srcQ as any)?.[n.field] || ''))));
+                             : diagramField ? (diagramField[2] === undefined ? diagramBoxText : (diagramBoxText.split(/(\[\d+\])/g)[Number(diagramField[2])] || ''))
+                             : flowField ? flowPartText
+                             : flowStepField ? flowStepHtml
+                             : n.field === 'options' ? String(((srcQ as any)?.options || [])[n.optIndex!] || '')
+                             : String((srcQ as any)?.[n.field] || '');
                          if (!src) return;
                          _tmp.innerHTML = annotationHTML(src);
                          const spans = n.noteId
@@ -24102,29 +24237,51 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                       </div>
 
                       {vocabView === 'game' ? (() => {
-                          const _gd = new Date(getTrueTime()).toISOString().slice(0, 10);
+                          const _gd = new Date(getTrueTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
                           const _rec = ((me as any).vocabGameDaily && (me as any).vocabGameDaily.date === _gd) ? (me as any).vocabGameDaily : { date: _gd, count: 0 };
                           const _awardsLeft = Math.max(0, 3 - (_rec.count || 0));
                           return (
-                          <VocabBlitz cards={vocabCards} C={C} awardsLeft={_awardsLeft}
+                          <VocabBlitz cards={vocabCards} C={C} awardsLeft={_awardsLeft} rewardRequired={isStudentUidMode()}
                               onReview={(id: string, ok: boolean) => reviewVocabCard(id, ok)}
-                              onAward={(n: number) => {
-                                  const gd = new Date(getTrueTime()).toISOString().slice(0, 10);
+                              onStart={async (cards: any[]) => {
+                                  if (!isStudentUidMode() || _awardsLeft <= 0) return null;
+                                  const payload = {
+                                      action: "start",
+                                      requestId: makeStudentCommandId("vgame"),
+                                      cardIds: cards.map(card => String(card.id)).filter(Boolean),
+                                  };
+                                  try {
+                                      return await runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", payload);
+                                  } catch (error) {
+                                      if (!navigator.onLine || !(error instanceof TypeError || (error instanceof StudentApiError && error.status >= 500))) throw error;
+                                      return await runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", payload);
+                                  }
+                              }}
+                              onAward={(n: number, proof?: {runId: string; transcript: Array<{challengeId: string; token: string}>} | null) => {
+                                  const gd = new Date(getTrueTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
                                   const rec = ((me as any).vocabGameDaily && (me as any).vocabGameDaily.date === gd) ? (me as any).vocabGameDaily : { date: gd, count: 0 };
                                   if ((rec.count || 0) >= 3 || n <= 0) return; // hết lượt thưởng/ngày
                                   if (isStudentUidMode()) {
-                                      const bounded = Math.max(1, Math.min(30, Math.floor(n)));
+                                      if (!proof?.runId || !proof.transcript?.length) return;
                                       void runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", {
-                                          requestId: makeStudentCommandId("vgame"),
-                                          correctCount: bounded,
+                                          action: "bank",
+                                          requestId: `${proof.runId}_bank`,
+                                          runId: proof.runId,
+                                          transcript: proof.transcript,
                                       }, { queueOffline: true }).then((resp) => {
-                                          if (resp?.__queued) return;
+                                          if (resp?.__queued) {
+                                              showSaveToast(tx('Thưởng Blitz đang chờ đồng bộ.', 'Blitz reward is pending sync.'), 'warning');
+                                              return;
+                                          }
                                           setStudents(prev => prev.map((s: any) => s.id === me.id ? ({
                                               ...s,
-                                              coins: typeof resp?.coins === "number" ? resp.coins : (s.coins || 0) + bounded,
-                                              vocabGameDaily: { date: resp?.day || gd, count: Number(resp?.count) || (rec.count || 0) + 1 },
+                                              coins: typeof resp?.coins === "number" ? resp.coins : s.coins,
+                                              vocabGameDaily: { date: resp?.day || gd, count: typeof resp?.count === "number" ? resp.count : (rec.count || 0) + 1 },
                                           }) : s));
-                                      }).catch(err => console.warn("Vocab game award skipped:", err));
+                                      }).catch(err => {
+                                          console.warn("Vocab game award skipped:", err);
+                                          showSaveToast(tx('Chưa thể xác minh thưởng Blitz.', 'Could not verify the Blitz reward.'), 'warning');
+                                      });
                                       return;
                                   }
                                   const newRec = { date: gd, count: (rec.count || 0) + 1 };
@@ -27282,6 +27439,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
             const getBuilderGroups = () => {
                 if (!editingQuiz || !editingQuiz.questions) return [];
                 const qs = editingQuiz.questions;
+                const sectionById = getQuestionSectionMap(editingQuiz);
                 const builderGroups: any[] = [];
                 for (let i = 0; i < qs.length; i++) {
                     const q = qs[i];
@@ -27295,7 +27453,8 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                                && (qs[j].instruction || "") === (q.instruction || "")
                                && (q.type !== 'MAP_DRAG' || resolveQuestionMapUrl(qs[j]) === resolveQuestionMapUrl(q))
                                && (q.type !== 'DIAGRAM_LABEL' || String(qs[j].diagramImageUrl || '') === String(q.diagramImageUrl || ''))) {
-                            if ((q.type === 'CHOICE_MULTIPLE' || q.type === 'MATCHING') && JSON.stringify(qs[j].options || []) !== JSON.stringify(q.options || [])) break;
+                            if (q.type === 'CHOICE_MULTIPLE' && !sameChoiceMultipleGroup(q, qs[j], sectionById)) break;
+                            if (q.type === 'MATCHING' && JSON.stringify(qs[j].options || []) !== JSON.stringify(q.options || [])) break;
                             sharedQs.push(qs[j]);
                             j++;
                         }

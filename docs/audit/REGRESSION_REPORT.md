@@ -1,5 +1,18 @@
 # Regression report — 11 December 2026
 
+## Follow-up fixes (audit/full-system)
+
+| Check | Result | Scope / limit |
+|---|---|---|
+| Full Python discovery with Edge Playwright | PASS: 299 tests | Includes parser, scoring, reward transcript and existing browser fixtures. |
+| Frontend Node suites | PASS: 12 standalone suites | Storage role test runs separately with Firebase emulator. |
+| Firebase Storage demo emulator | PASS | Anonymous/student/unclaimed-domain writes denied; claimed teacher write/delete allowed; public get allowed, list denied. |
+| `compile_app.py`, TypeScript, Vite build | PASS | 88 modules; main chunk ~2.004 MB / 549 KB gzip warning remains. |
+| `git diff --check` | Pending final documentation pass | Run after all edits. |
+| Authenticated staging teacher/student flows | NOT RUN | Staging project is not listed under the current Firebase CLI account; user is switching accounts. |
+
+Unit/emulator checks do not verify the real imported DOCX, teacher audio upload, student reward UI, or the historical Edge profile. Those are release checks before production.
+
 ## Baseline
 
 Clean `main` at `e494020`. Python discovery ran 289 tests: 286 passed, three browser modules failed only because bundled Playwright Chromium headless was absent. Existing Node `.cjs` tests, TypeScript and Vite build passed.

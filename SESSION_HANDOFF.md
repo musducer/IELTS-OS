@@ -1,5 +1,13 @@
 # IELTS OS — Session Handoff (cập nhật 2026-11-06)
 
+## Full-system audit follow-up — 2026-12-11 (chưa deploy)
+
+Nhánh `audit/full-system` tách từ `main` tại `e494020`, chứa các sửa lỗi audit và bản vá tiếp theo: DOCX `CHOICE_MULTIPLE` có `groupId` riêng; BLANK ghi câu trả lời ngay khi nhập vào journal cùng UID/đề/lượt; Notes hỗ trợ Flow-chart step tĩnh; vai trò giáo viên lấy từ Firebase `teacher` custom claim; workspace cache rỗng chờ phản hồi server; Vocab Blitz dùng server challenge/transcript thay cho điểm client; `storage.rules` yêu cầu claim giáo viên. `src/App.tsx` được tạo lại từ template bằng `compile_app.py`.
+
+Kiểm thử local: 299 Python tests với Edge Playwright, 12 Node suites thường, Storage emulator demo role matrix, TypeScript và Vite build đều qua. Main bundle còn cảnh báo kích thước khoảng 2.004 MB (549 KB gzip). Không có Firestore migration, không sửa hồ sơ học viên thật. Tài khoản Firebase CLI hiện chỉ liệt kê `ielts-os` production và `hvp-website-dev`; người dùng cho biết sẽ chuyển sang tài khoản có staging. **Không deploy quy tắc Storage mới trước khi chạy trên staging**: kiểm đăng nhập claimed teacher, upload/xóa audio, từ chối unclaimed `@ielts.os`, học viên làm bài/Blitz và đồng bộ thưởng offline. Sau đó đối chiếu rules đang chạy, triển khai ứng dụng và quy tắc theo thứ tự có rollback; xác minh production `/`, `/api/health` và các luồng tài khoản thật. Không xóa cache hoặc dữ liệu để xử lý báo cáo Edge.
+
+REL-02 vẫn mở: thiết bị khác không thể tìm attempt đang làm và draft server chưa có annotation; cần API UID-scoped tìm/resume attempt, start time máy chủ, annotation giới hạn dung lượng và revision, cùng giao diện Resume. Không triển khai nửa luồng. OPS-02 mới chặn hiển thị số 0 từ cache rỗng, chưa chứng minh nguyên nhân incident Edge. PERF-01 chỉ là cảnh báo kích thước chưa đo tác động trên thiết bị. Xem `docs/audit/FINDINGS_REGISTER.md` và `docs/audit/REGRESSION_REPORT.md` để phân biệt kiểm thử local với nghiệm thu staging.
+
 ## Product audit UX release — 2026-12-06
 
 Commit `00df4c7` sửa IOS-001 đến IOS-004 trong phòng thi: nhãn Writing/Integrated ở màn hình hướng dẫn, hiển thị tên thay email và nút thoát không xuống dòng, bộ chọn Part ở viewport hẹp, và chặn popup thưởng điểm danh trong ngữ cảnh chuẩn bị/làm bài. Đã push `main` và deploy Vercel production `dpl_ADcF2yz28A9wMPBRgUWdrHdzHwnH` (`READY`, alias `https://ieltsos.vercel.app`). Kiểm thử local: 44 Python tests, Node regression cho nhãn đề/API học viên/offline replay, TypeScript, Vite build và diff check; production GET `/` và `/api/health` qua. Chưa kiểm tra trực quan bố cục 668/390 px bằng tài khoản học viên thật; các gate về recovery, đồng hồ và accessibility trong audit vẫn chưa được xác nhận end-to-end.

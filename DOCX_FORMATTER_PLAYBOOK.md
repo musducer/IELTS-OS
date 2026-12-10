@@ -1,5 +1,9 @@
 # IELTS OS: DOCX Formatter Playbook
 
+## Multiple-selection group boundaries — 2026-12-11
+
+Each `[CHOICE_MULTIPLE]` block is one author-declared scoring group. The parser now assigns a stable `groupId` to all question objects emitted from that block, even when the next block has the same options. Start a new `[CHOICE_MULTIPLE]` block for a distinct Choose TWO/THREE instruction. Legacy imports lacking `groupId` are split only when nonempty instructions or group contexts prove distinct; identical legacy metadata cannot be migrated automatically without risking changed scores.
+
 ## `[CHOICE]` answer-key validation — 2026-12-11
 
 Every `[CHOICE]` question must mark a correct option that exists in its option list, such as `*A`. A missing key or an unmatched marker such as `*Z` is an import validation error naming the question number; the parser no longer silently grades it as A. A valid `*A` still maps to zero-based option index `0`. See `tests/test_docx_choice_key_validation.py`.
@@ -841,3 +845,7 @@ Backend AI routes distribute requests across configured keys and fail over when 
 - Completion validates object ownership, approved filename/MIME/byte count and a small audio signature before returning the stable same-origin `/api/audio/...` URL. That URL carries an opaque token and preserves byte ranges for the native Listening player.
 - `POST /api/ai_transcribe` treats `/api/audio/...` as an internal Storage reference, not as an HTTP URL to fetch through the public proxy. It reuses the audio-key decoder, validates the `exam-audio/` path/token, downloads directly with Firebase Admin, then sends bytes into the existing transcription provider path. Small direct public external audio URLs still use the bounded HTTP download path; malformed internal tokens must fail as internal resolve errors, never as external downloads. Managed assets are chunked deterministically and offset to absolute source timestamps when they exceed Whisper's request envelope. The production cap is 45 minutes / five chunks to remain inside Vercel's 300-second execution budget.
 - `imageio-ffmpeg` is an API dependency, not a frontend dependency. Keep it available in production so the timestamp-preserving chunk route works even when the Vercel image has no system `ffmpeg`/`ffprobe` binary.
+
+## Student Vocab Blitz reward API (audit follow-up)
+
+`POST /api/student/rewards/vocab-game` now uses `action: "start"` with an idempotent `requestId` and up to 40 saved card IDs. The server reads cards under the verified learner UID, creates a private 30-step challenge, and returns only prompts, shuffled option tokens and display text. `action: "bank"` submits the ordered selection transcript with the run ID and an idempotent request ID. The server verifies the transcript and computes coins; client `correctCount` and `awardedCoins` are rejected. A run's reward day is the Vietnam calendar day on which it started, so an offline queued bank can sync later without moving the award into a different day's limit. The API never returns the correct option token.
