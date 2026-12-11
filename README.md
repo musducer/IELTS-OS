@@ -4,9 +4,9 @@
 
 The pre-test screen labels Listening, Reading, Writing and Integrated from the declared exam type and displays IELTS scoring units. In the exam room, the candidate name is shown without the full email; preview exit stays on one line. At narrow widths, a visible Part selector provides keyboard access to every section while question navigation remains available. Daily attendance rewards are still claimed during exam preparation, but their nonessential popup is suppressed in the exam context.
 
-Flow-chart text can be selected across multiple nodes while arrows and answer inputs stay in place. Exam Builder compares saved exam content after normalization and keeps edits made during an in-flight save marked as unsaved. DOCX `[CHOICE]` imports require a valid answer marker. See [current audit findings](docs/audit/FINDINGS_REGISTER.md) for remaining release checks.
+Flow-chart text can be selected across multiple nodes while arrows and answer inputs stay in place. Exam Builder compares saved exam content after normalization and keeps edits made during an in-flight save marked as unsaved. DOCX `[CHOICE]` imports require a valid answer marker.
 
-In the audit branch, Reading gap answers are journaled locally as they are typed and restored only for the same learner, exam and attempt after a reload. Static Flow-chart notes appear in the Notes panel. Teacher controls follow the signed Firebase `teacher` claim; a cached empty workspace waits for server confirmation before showing totals. Vocab Blitz rewards are calculated from a server-created run and answer transcript. If the reward service is unavailable, students can still play but the run cannot earn coins; a banked run can queue for later sync. These application changes are not yet in production.
+Reading gap answers are journaled locally as they are typed and restored only for the same learner, exam and attempt after a reload. Static Flow-chart notes appear in the Notes panel. Teacher controls follow the signed Firebase `teacher` claim; a cached empty workspace waits for server confirmation before showing totals. Vocab Blitz retains its existing offline play and reward behavior in this release; its separate server-verification change remains under review.
 
 ### IELTS question counts
 
@@ -266,7 +266,7 @@ General API guard yêu cầu Firebase ID token, kiểm revoked token và fail-cl
 
 Workspace chỉ được ghi khi tài khoản hiện tại đã hydrate từ server; lỗi/missing/malformed data không được biến thành khởi tạo workspace rỗng. Dữ liệu cache hợp lệ vẫn có thể hiển thị; thao tác offline được giữ trong journal. Retry intents quá hạn/thiếu timestamp hoặc quá số lần tự retry bị tạm ngưng, không bị xóa khỏi storage.
 
-[firestore.secure.rules](firestore.secure.rules) là ruleset Firestore đang được `firebase.json` chọn: workspace do giáo viên quản lý, dữ liệu học viên theo UID và lệnh điểm/xu qua API. Bản [storage.rules](storage.rules) đang chuẩn bị phát hành giữ quyền đọc cho tài khoản đăng nhập ở `exam-audio`/`exam-generation` như production hiện hành, nhưng chỉ teacher claim được ghi; Admin SDK bypass client rules. Quy tắc đang chạy trên cloud có thể khác file repo: xem [biên bản audit](docs/audit/FULL_SYSTEM_AUDIT.md) và kiểm bằng Firebase Rules API trước khi triển khai.
+[firestore.secure.rules](firestore.secure.rules) là ruleset Firestore đang được `firebase.json` chọn: workspace do giáo viên quản lý, dữ liệu học viên theo UID và lệnh điểm/xu qua API. [storage.rules](storage.rules) đã được triển khai riêng: tài khoản đăng nhập tiếp tục được đọc `exam-audio`/`exam-generation`, chỉ teacher claim được ghi; Admin SDK bypass client rules. Đối chiếu Rules API trước mỗi lần thay đổi quyền cloud.
 
 Chi tiết merge và bài học mất dữ liệu nằm trong [SESSION_HANDOFF.md](SESSION_HANDOFF.md). Đề xuất tách dữ liệu theo UID trong [SECURITY_STABILITY_FOLLOWUPS.md](SECURITY_STABILITY_FOLLOWUPS.md) là hướng cải thiện, chưa phải schema đã triển khai.
 

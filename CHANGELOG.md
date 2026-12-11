@@ -1,21 +1,21 @@
 # Changelog
 
-## 2026-12-11 — Audit follow-up in progress
+## 2026-12-11 — Audit-safe release candidate
 
 - New DOCX multiple-selection blocks receive a stable `groupId`; distinct adjacent blocks with a shared option bank no longer merge. Older records are split only when instructions/context establish a boundary. No historical scores are rewritten.
 - Reading gap answers are journaled on input for same-attempt reload; static Flow-chart notes are listed, editable and removable in Notes.
 - Teacher UI role now follows the Firebase custom claim. An empty cache snapshot no longer confirms an empty teacher workspace before the server responds.
-- Vocab Blitz coin awards use server-issued prompts and a verified transcript with idempotent offline banking; Storage writes require the teacher custom claim. Vocab Blitz still needs authenticated acceptance before application release.
+- Storage writes require the teacher custom claim. The Vocab Blitz protocol change stays on `audit/full-system` until its offline reward path is safe for students; this release keeps existing game behavior.
 - Đối chiếu Rules API production phát hiện quy tắc đang chạy cho mọi tài khoản đăng nhập ghi `exam-audio` và `exam-generation`. Bản quy tắc tương thích giữ quyền đọc hiện có của cả hai path, chỉ siết quyền ghi theo teacher claim; ma trận emulator và production dry run đều qua. Staging không có Storage bucket.
-- Đã deploy riêng Storage ruleset `0bc9511e-...` lên production và đọc lại Rules API xác nhận khớp file; đồng bộ file vào `main` tại `a1d3dc4`. Các sửa ứng dụng và Blitz vẫn ở nhánh audit.
+- Đã deploy riêng Storage ruleset `0bc9511e-...` lên production và đọc lại Rules API xác nhận khớp file; đồng bộ file vào `main` tại `a1d3dc4`.
 
-## 2026-12-11 — Local full-system audit, chưa phát hành
+## 2026-12-11 — Full-system audit fixes
 
 - Sửa trạng thái chưa lưu giả trong Exam Builder bằng so sánh nội dung chuẩn hóa và xác nhận revision; giữ các chỉnh sửa mới phát sinh khi đang lưu.
 - Tách vùng tô sáng qua nhiều ô Flow-chart thành các đoạn chữ hợp lệ, không bọc mũi tên hay ô nhập; thêm kiểm thử trình duyệt.
 - Chặn import `[CHOICE]` thiếu hoặc không khớp đáp án thay vì tự gán A; giữ `*A` hợp lệ.
 - Đồng bộ cách đếm và chấm hai nhóm `CHOICE_MULTIPLE` liền nhau có `groupId` khác nhau ở frontend và backend; sửa bộ đếm trong Exam Builder.
-- Báo cáo các rủi ro còn mở tại [findings register](docs/audit/FINDINGS_REGISTER.md); chưa deploy hoặc sửa dữ liệu production.
+- Không sửa dữ liệu học viên hoặc chạy Firestore migration. Báo cáo audit đầy đủ vẫn lưu trên nhánh `audit/full-system`.
 
 Lịch sử và ghi chú triển khai được chuyển từ README cũ. Các mục có ngày được xếp mới nhất trước; không gán thêm phiên bản hoặc ngày cho các mục thiếu dữ liệu. Nội dung gốc được giữ để tra cứu, bao gồm các mô tả/giới hạn từng được công bố; chúng không xác nhận trạng thái production hiện tại.
 

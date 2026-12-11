@@ -42,124 +42,7 @@ def run_tx(db, callback): return callback(Tx(db))
 
 
 class RewardTests(unittest.TestCase):
-    def setUp(self):
-        self.db = DB()
-        for index in range(8):
-            self.db.rows[f'ielts_students/a/cards/word_{index}'] = {
-                'ownerUid': 'a', 'id': f'word_{index}', 'word': f'word{index}',
-                'meaning': f'meaning{index}', 'deleted': False,
-            }
-
-    def play_game(self, suffix, at=1700020000000):
-        started = rewards.award_vocab_game(self.db, 'a', {
-            'action': 'start', 'requestId': f'game_{suffix}',
-            'cardIds': [f'word_{i}' for i in range(8)],
-        }, run_tx, now_ms=at)
-        self.assertEqual(len(started['challenges']), 30)
-        private = self.db.rows[f"ielts_students/a/vocabGameRuns/{started['runId']}"]['challenges']
-        transcript = [{'challengeId': item['id'], 'token': item['answerToken']} for item in private[:4]]
-        return rewards.award_vocab_game(self.db, 'a', {
-            'action': 'bank', 'requestId': f'game_{suffix}_bank', 'runId': started['runId'],
-            'transcript': transcript,
-        }, run_tx, now_ms=at + 3000)
-
-    def test_vocab_game_rejects_client_score_without_server_run(self):
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {
-                'requestId': 'forged_1', 'correctCount': 30,
-            }, run_tx, now_ms=1700020000000)
-        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 100)
-
-    def test_vocab_game_server_challenge_steps_and_bank_are_idempotent(self):
-        at = 1700020000000
-        payload = {'action': 'start', 'requestId': 'game_secure',
-                   'cardIds': [f'word_{i}' for i in range(8)]}
-        started = rewards.award_vocab_game(self.db, 'a', payload, run_tx, now_ms=at)
-        self.assertEqual(rewards.award_vocab_game(self.db, 'a', payload, run_tx, now_ms=at), started)
-        public_json = __import__('json').dumps(started)
-        self.assertNotIn('answerToken', public_json)
-        self.assertNotIn('cardId', public_json)
-        self.assertNotIn('word_0', public_json)
-        private = self.db.rows[f"ielts_students/a/vocabGameRuns/{started['runId']}"]['challenges']
-        transcript = [{'challengeId': item['id'], 'token': item['answerToken']} for item in private[:4]]
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {
-                'action': 'bank', 'requestId': 'bank_early', 'runId': started['runId'],
-                'transcript': transcript,
-            }, run_tx, now_ms=at + 100)
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {
-                'action': 'bank', 'requestId': 'bank_wrong', 'runId': started['runId'],
-                'transcript': [{'challengeId': private[0]['id'], 'token': 'forged'}],
-            }, run_tx, now_ms=at + 3000)
-        bank = {'action': 'bank', 'requestId': 'bank_secure', 'runId': started['runId'],
-                'transcript': transcript}
-        paid = rewards.award_vocab_game(self.db, 'a', bank, run_tx, now_ms=at + 3000)
-        self.assertEqual(paid['awardedCoins'], 12)
-        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 112)
-        self.assertEqual(rewards.award_vocab_game(self.db, 'a', bank, run_tx, now_ms=at + 3000), paid)
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {**bank, 'requestId': 'bank_again'}, run_tx, now_ms=at + 2100)
-
-    def test_vocab_game_rejects_out_of_order_foreign_and_spoofed_scores(self):
-        at = 1700020000000
-        started = rewards.award_vocab_game(self.db, 'a', {
-            'action': 'start', 'requestId': 'game_order', 'cardIds': [f'word_{i}' for i in range(8)],
-        }, run_tx, now_ms=at)
-        private = self.db.rows[f"ielts_students/a/vocabGameRuns/{started['runId']}"]['challenges']
-        valid = [{'challengeId': item['id'], 'token': item['answerToken']} for item in private[:4]]
-        for bad in (list(reversed(valid)), [{**valid[0], 'token': 'f' * 16}, *valid[1:]]):
-            with self.assertRaises(rewards.RewardCommandError):
-                rewards.award_vocab_game(self.db, 'a', {
-                    'action': 'bank', 'requestId': f'bad_{len(self.db.reads)}',
-                    'runId': started['runId'], 'transcript': bad,
-                }, run_tx, now_ms=at + 3000)
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {
-                'action': 'bank', 'requestId': 'spoofed_count',
-                'runId': started['runId'], 'transcript': valid, 'correctCount': 30,
-            }, run_tx, now_ms=at + 3000)
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'b', {
-                'action': 'bank', 'requestId': 'foreign_bank', 'runId': started['runId'],
-                'transcript': valid,
-            }, run_tx, now_ms=at + 3000)
-        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 100)
-
-    def test_vocab_game_start_is_bounded_and_legacy_uid_path_cards_work(self):
-        at = 1700020000000
-        del self.db.rows['ielts_students/a/cards/word_0']['ownerUid']
-        for index in range(12):
-            payload = {'action': 'start', 'requestId': f'bounded_{index}',
-                       'cardIds': [f'word_{i}' for i in range(8)]}
-            first = rewards.award_vocab_game(self.db, 'a', payload, run_tx, now_ms=at)
-            self.assertEqual(len(first['challenges']), 30)
-            self.assertEqual(rewards.award_vocab_game(self.db, 'a', payload, run_tx, now_ms=at), first)
-        self.assertEqual(self.db.rows['ielts_students/a']['profile']['vocabGameStartsDaily']['count'], 12)
-        with self.assertRaises(rewards.RewardCommandError):
-            rewards.award_vocab_game(self.db, 'a', {
-                'action': 'start', 'requestId': 'bounded_12',
-                'cardIds': [f'word_{i}' for i in range(8)],
-            }, run_tx, now_ms=at)
-
-    def test_vocab_game_offline_bank_keeps_original_reward_day(self):
-        at = 1700020000000
-        started = rewards.award_vocab_game(self.db, 'a', {
-            'action': 'start', 'requestId': 'offline_start',
-            'cardIds': [f'word_{i}' for i in range(8)],
-        }, run_tx, now_ms=at)
-        private = self.db.rows[f"ielts_students/a/vocabGameRuns/{started['runId']}"]['challenges']
-        transcript = [{'challengeId': item['id'], 'token': item['answerToken']} for item in private[:4]]
-        bank = {'action': 'bank', 'requestId': 'offline_start_bank',
-                'runId': started['runId'], 'transcript': transcript}
-        replay_at = at + 60 * 24 * 60 * 60 * 1000
-        paid = rewards.award_vocab_game(self.db, 'a', bank, run_tx, now_ms=replay_at)
-        self.assertEqual(paid['rewardDay'], self.db.rows['ielts_students/a/vocabGameRuns/offline_start']['rewardDay'])
-        self.assertNotEqual(paid['day'], paid['rewardDay'])
-        self.assertEqual(paid['count'], 0)
-        self.assertEqual(paid['awardedCoins'], 12)
-        self.assertEqual(rewards.award_vocab_game(self.db, 'a', bank, run_tx, now_ms=replay_at), paid)
-        self.assertEqual(self.db.rows['ielts_students/a']['profile']['coins'], 112)
+    def setUp(self): self.db = DB()
 
     def test_daily_claim_once_per_server_day_and_uid(self):
         payload = {'requestId': 'daily_request_123', 'coins': 99999, 'studentId': 'student-b'}
@@ -236,11 +119,11 @@ class RewardTests(unittest.TestCase):
         self.assertEqual(rev['awardedCoins'], 25)
         with self.assertRaises(rewards.RewardCommandError):
             rewards.claim_review_reward(self.db, 'a', {'requestId': 'rev_2', 'resultId': 'res_1'}, run_tx)
-        # Vocab game daily cap of 3 server-verified runs.
+        # Vocab game daily cap of 3
         for idx in range(3):
-            self.play_game(f'cap_{idx}', at=1700020000000 + idx * 10000)
+            rewards.award_vocab_game(self.db, 'a', {'requestId': f'vg_{idx}', 'correctCount': 10}, run_tx, now_ms=1700020000000)
         with self.assertRaises(rewards.RewardCommandError):
-            self.play_game('cap_4', at=1700020000000 + 40000)
+            rewards.award_vocab_game(self.db, 'a', {'requestId': 'vg_4', 'correctCount': 10}, run_tx, now_ms=1700020000000)
         # Debt ack, notifications ack-all, session presence, error DNA
         rewards.acknowledge_debt(self.db, 'a', {'requestId': 'debt_1'}, run_tx)
         self.assertNotIn('debtMessage', self.db.rows['ielts_students/a']['profile'])

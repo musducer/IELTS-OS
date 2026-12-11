@@ -1484,51 +1484,29 @@
                       </div>
 
                       {vocabView === 'game' ? (() => {
-                          const _gd = new Date(getTrueTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+                          const _gd = new Date(getTrueTime()).toISOString().slice(0, 10);
                           const _rec = ((me as any).vocabGameDaily && (me as any).vocabGameDaily.date === _gd) ? (me as any).vocabGameDaily : { date: _gd, count: 0 };
                           const _awardsLeft = Math.max(0, 3 - (_rec.count || 0));
                           return (
-                          <VocabBlitz cards={vocabCards} C={C} awardsLeft={_awardsLeft} rewardRequired={isStudentUidMode()}
+                          <VocabBlitz cards={vocabCards} C={C} awardsLeft={_awardsLeft}
                               onReview={(id: string, ok: boolean) => reviewVocabCard(id, ok)}
-                              onStart={async (cards: any[]) => {
-                                  if (!isStudentUidMode() || _awardsLeft <= 0) return null;
-                                  const payload = {
-                                      action: "start",
-                                      requestId: makeStudentCommandId("vgame"),
-                                      cardIds: cards.map(card => String(card.id)).filter(Boolean),
-                                  };
-                                  try {
-                                      return await runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", payload);
-                                  } catch (error) {
-                                      if (!navigator.onLine || !(error instanceof TypeError || (error instanceof StudentApiError && error.status >= 500))) throw error;
-                                      return await runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", payload);
-                                  }
-                              }}
-                              onAward={(n: number, proof?: {runId: string; transcript: Array<{challengeId: string; token: string}>} | null) => {
-                                  const gd = new Date(getTrueTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+                              onAward={(n: number) => {
+                                  const gd = new Date(getTrueTime()).toISOString().slice(0, 10);
                                   const rec = ((me as any).vocabGameDaily && (me as any).vocabGameDaily.date === gd) ? (me as any).vocabGameDaily : { date: gd, count: 0 };
                                   if ((rec.count || 0) >= 3 || n <= 0) return; // hết lượt thưởng/ngày
                                   if (isStudentUidMode()) {
-                                      if (!proof?.runId || !proof.transcript?.length) return;
+                                      const bounded = Math.max(1, Math.min(30, Math.floor(n)));
                                       void runStudentCommand<any>("/api/student/rewards/vocab-game", "POST", {
-                                          action: "bank",
-                                          requestId: `${proof.runId}_bank`,
-                                          runId: proof.runId,
-                                          transcript: proof.transcript,
+                                          requestId: makeStudentCommandId("vgame"),
+                                          correctCount: bounded,
                                       }, { queueOffline: true }).then((resp) => {
-                                          if (resp?.__queued) {
-                                              showSaveToast(tx('Thưởng Blitz đang chờ đồng bộ.', 'Blitz reward is pending sync.'), 'warning');
-                                              return;
-                                          }
+                                          if (resp?.__queued) return;
                                           setStudents(prev => prev.map((s: any) => s.id === me.id ? ({
                                               ...s,
-                                              coins: typeof resp?.coins === "number" ? resp.coins : s.coins,
-                                              vocabGameDaily: { date: resp?.day || gd, count: typeof resp?.count === "number" ? resp.count : (rec.count || 0) + 1 },
+                                              coins: typeof resp?.coins === "number" ? resp.coins : (s.coins || 0) + bounded,
+                                              vocabGameDaily: { date: resp?.day || gd, count: Number(resp?.count) || (rec.count || 0) + 1 },
                                           }) : s));
-                                      }).catch(err => {
-                                          console.warn("Vocab game award skipped:", err);
-                                          showSaveToast(tx('Chưa thể xác minh thưởng Blitz.', 'Could not verify the Blitz reward.'), 'warning');
-                                      });
+                                      }).catch(err => console.warn("Vocab game award skipped:", err));
                                       return;
                                   }
                                   const newRec = { date: gd, count: (rec.count || 0) + 1 };
