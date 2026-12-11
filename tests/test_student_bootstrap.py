@@ -121,6 +121,7 @@ class StudentBootstrapTests(unittest.TestCase):
                 response = client.get('/api/student/bootstrap', headers={'Authorization': 'Bearer synthetic'})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual([exam['id'] for exam in response.json()['exams']], ['new'])
+        self.assertEqual(response.json()['exams'][0].get('targetStudentIds'), ['s-a'])
         self.assertNotIn('SECRET', response.text)
 
     def test_passcode_protected_exam_content_requires_passcode(self):

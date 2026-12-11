@@ -11359,7 +11359,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     (pkg?.quizIds || []).map(id => quizzesRef.current.find(quiz => quiz.id === id)).filter(Boolean) as Quiz[];
   const isPackageVisibleToStudent = (pkg: RealExamPackage, student: Student | undefined) => {
     if (!pkg?.active || !student) return false;
-    if (pkg.audience === "SPECIFIC" && !(pkg.targetStudentIds || []).includes(student.id)) return false;
+    if (!isStudentUidMode() && pkg.audience === "SPECIFIC" && !(pkg.targetStudentIds || []).includes(student.id)) return false;
     const now = getRealTime();
     if (pkg.scheduledStart && now < parseVNTime(pkg.scheduledStart)) return false;
     if (pkg.scheduledEnd && now > parseVNTime(pkg.scheduledEnd)) return false;
