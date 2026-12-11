@@ -1,8 +1,8 @@
-# IELTS OS — Session Handoff (cập nhật 2026-11-06)
+# IELTS OS — Session Handoff (cập nhật 2026-12-12)
 
-## Audit-safe application release — 2026-12-11 (candidate)
+## Audit-safe application release — 2026-12-12 (candidate)
 
-Nhánh `release/audit-stable` lấy các bản sửa Exam Builder save state, Flow-chart selection/notes, DOCX `[CHOICE]` validation, `CHOICE_MULTIPLE` group IDs/counting, BLANK input journal, teacher role claim và cache-empty readiness từ `audit/full-system`. `src/App.tsx` phải tạo bằng `compile_app.py`. Không thay đổi Vocab Blitz/reward API trong bản phát hành này: giao thức server challenge ở nhánh audit cần xử lý trường hợp học viên bắt đầu game khi offline để tránh mất thưởng. Không có Firestore migration hoặc viết dữ liệu học viên. Storage rules đã triển khai riêng tại `a1d3dc4`; giáo viên xác nhận upload audio bình thường sau deploy. Cross-device annotation resume và nguyên nhân gốc Edge zero-data vẫn chưa hoàn tất.
+Nhánh `release/audit-stable` lấy các bản sửa Exam Builder save state, Flow-chart selection/notes, DOCX `[CHOICE]` validation, `CHOICE_MULTIPLE` group IDs/counting, BLANK input journal, teacher role claim và cache-empty readiness từ `audit/full-system`. Đã gộp `main` tại `6176218` để giữ bản sửa hiển thị đề/Quest/Gói cho học viên thuộc nhóm SPECIFIC. `src/App.tsx` phải tạo bằng `compile_app.py`. Không thay đổi Vocab Blitz/reward API trong bản phát hành này: giao thức server challenge ở nhánh audit cần xử lý trường hợp học viên bắt đầu game khi offline để tránh mất thưởng. Không có Firestore migration hoặc viết dữ liệu học viên. Storage rules đã triển khai riêng tại `a1d3dc4`; giáo viên xác nhận upload audio bình thường sau deploy. Sau lần gộp: 294 Python tests, các Node regression suites, TypeScript và Vite build đều qua; `git diff --check` sạch. Cross-device annotation resume và nguyên nhân gốc Edge zero-data vẫn chưa hoàn tất.
 
 ## Product audit UX release — 2026-12-06
 
