@@ -11338,7 +11338,7 @@ ${sessionRows ? `<div class="sec">Session logs</div><table><thead><tr><th>Date</
     (pkg?.quizIds || []).map(id => quizzesRef.current.find(quiz => quiz.id === id)).filter(Boolean) as Quiz[];
   const isPackageVisibleToStudent = (pkg: RealExamPackage, student: Student | undefined) => {
     if (!pkg?.active || !student) return false;
-    if (pkg.audience === "SPECIFIC" && !(pkg.targetStudentIds || []).includes(student.id)) return false;
+    if (!isStudentUidMode() && pkg.audience === "SPECIFIC" && !(pkg.targetStudentIds || []).includes(student.id)) return false;
     const now = getRealTime();
     if (pkg.scheduledStart && now < parseVNTime(pkg.scheduledStart)) return false;
     if (pkg.scheduledEnd && now > parseVNTime(pkg.scheduledEnd)) return false;
@@ -22976,7 +22976,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
     const canPronounceVocab = (card: VocabCard) => (card.category || 'word') !== 'grammar' && Boolean(String(card.word || '').trim());
     const renderPronounceButton = (card: VocabCard, compact = false, stopCardFlip = false) => !canPronounceVocab(card) ? null : <button type="button" title={`${t('vocab_pronounce')}: ${card.word}`} aria-label={`${t('vocab_pronounce')}: ${card.word}`} onClick={(e) => { if (stopCardFlip) e.stopPropagation(); pronounceVocab(card.word); }} style={{display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: compact ? 24 : 27, height: compact ? 24 : 27, padding: 0, borderRadius: compact ? 6 : 7, border: `1px solid ${C.border}`, background: C.card, color: C.accent, cursor: 'pointer', flexShrink: 0}}><Ico name="volume2" size={compact ? 14 : 15} /></button>;
     const myTopicAssignments = topicAssignments.filter(assignment =>
-      assignment.audience !== "SPECIFIC" || (assignment.targetStudentIds || []).includes(me.id)
+      isStudentUidMode() || assignment.audience !== "SPECIFIC" || (assignment.targetStudentIds || []).includes(me.id)
     );
     const myRealExamPackages = realExamPackages.filter((pkg: RealExamPackage) => isPackageVisibleToStudent(pkg, me));
     const realExamSourceTestIds = new Set(myRealExamPackages.flatMap((pkg: RealExamPackage) => pkg.quizIds || []));
@@ -23010,7 +23010,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
     const activeQuizzes = quizzes.filter(q => {
       if (!q.active || questSourceTestIds.has(q.id)) return false;
       if (realExamSourceTestIds.has(q.id)) return false;
-      if (q.audience === "SPECIFIC" && !(q.targetStudentIds || []).includes(me.id)) return false;
+      if (!isStudentUidMode() && q.audience === "SPECIFIC" && !(q.targetStudentIds || []).includes(me.id)) return false;
       return true;
     });
     const quizSkill = (quiz: Quiz | undefined): TaxonomySkill => quizTaxonomySkill(quiz);
@@ -23144,7 +23144,7 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
     };
     const myLinks = sharedLinks.filter(l => {
       if (l.audience === "ALL_STUDENTS") return true;
-      if (l.audience === "SPECIFIC_STUDENT" && l.targetStudentId === me.id) return true;
+      if (l.audience === "SPECIFIC_STUDENT" && (isStudentUidMode() || l.targetStudentId === me.id)) return true;
       return false;
     });
     const nextClass = schedules.find(s => s.studentId === me.id && (s.date || "") >= new Date().toISOString().split('T')[0]);
@@ -25839,6 +25839,31 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
 
               return (
                 <div style={{ marginTop: 14 }}>
+                  {/* Non-VOL Tests & Extra Practice (shown first so newly published tests outside VOL are immediately visible) */}
+                  {extraQuizzes.length > 0 && (
+                    <div style={{ marginBottom: volGroups.length > 0 ? 18 : 0 }}>
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginBottom: 10,
+                        paddingLeft: 2
+                      }}>
+                        <Ico name="fileText" size={16} color={C.accent} />
+                        <span style={{ fontSize: 14, fontWeight: 800, color: C.text, letterSpacing: 0.2 }}>
+                          {tx(`Đề kiểm tra & Luyện tập mở rộng`, `Tests & Extra Practice`)}
+                        </span>
+                        <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 10, background: `${C.accent}18`, color: C.accent }}>
+                          {extraQuizzes.length}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'grid', gap: 10 }}>
+                        {extraQuizzes.map(q => renderStudentQuizCard(q, true))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Section A: VOL Series */}
                   {volGroups.length > 0 && (
                     <>
@@ -25935,31 +25960,6 @@ if ((!effectiveOptions || effectiveOptions.length === 0)) {
                         : renderVolContainer(volGroups.find(g => g.volKey === activeVolKey) || volGroups[0])
                       }
                     </>
-                  )}
-
-                  {/* Section B: Extra Practice Quizzes */}
-                  {extraQuizzes.length > 0 && (
-                    <div style={{ marginTop: volGroups.length > 0 ? 18 : 0 }}>
-                      <div style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        marginBottom: 10,
-                        paddingLeft: 2
-                      }}>
-                        <Ico name="fileText" size={16} color={C.sub} />
-                        <span style={{ fontSize: 14, fontWeight: 800, color: C.text, letterSpacing: 0.2 }}>
-                          {tx(`Đề luyện tập & Mở rộng`, `Extra Practice Tests`)}
-                        </span>
-                        <span style={{ fontSize: 11, fontWeight: 700, padding: '1px 7px', borderRadius: 10, background: C.border, color: C.sub }}>
-                          {extraQuizzes.length}
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'grid', gap: 10 }}>
-                        {extraQuizzes.map(q => renderStudentQuizCard(q, true))}
-                      </div>
-                    </div>
                   )}
 
                   {activeQuizzesForSkill.length === 0 && myRealExamPackages.length === 0 && (

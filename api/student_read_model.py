@@ -27,12 +27,12 @@ PUBLIC_EXAM_FIELDS = {
 
 PUBLIC_EXAM_METADATA_FIELDS = {
     'id', 'title', 'type', 'timeLimit', 'maxAttempts', 'active', 'practiceMode',
-    'deliveryMode', 'audience', 'scheduledStart', 'scheduledEnd', 'tag',
+    'deliveryMode', 'examPolicy', 'audience', 'scheduledStart', 'scheduledEnd', 'tag',
     'isSEBRequired', 'folder', 'label', 'name', 'order', 'audioUrl', 'audioMode',
     'allowWritingSandbox',
 }
 
-_QUIZ_CATALOG_TTL_SECONDS = 15.0
+_QUIZ_CATALOG_TTL_SECONDS = 5.0
 _QUIZ_CATALOG_LOCK = threading.Lock()
 _QUIZ_CATALOG_CACHE = {}
 
@@ -94,8 +94,8 @@ def _load_quiz_catalog_entries(database):
         entries.append({
             'id': exam_id,
             'active': live.get('active') is True,
-            'audience': live.get('audience', 'ALL'),
-            'targetStudentIds': list(live.get('targetStudentIds') or []) if isinstance(live.get('targetStudentIds'), list) else [],
+            'audience': str(live.get('audience') or 'ALL'),
+            'targetStudentIds': [str(t) for t in (live.get('targetStudentIds') or []) if t is not None] if isinstance(live.get('targetStudentIds'), list) else [],
             'hasScheduleOrPasscode': bool(live.get('passcode') or live.get('scheduledStart') or live.get('scheduledEnd')),
             'meta': meta,
         })
@@ -181,6 +181,8 @@ def student_bootstrap(database, uid):
                 if not in_quest and not in_package:
                     continue
         meta = deepcopy(entry['meta'])
+        if entry['audience'] == 'SPECIFIC' and student_id in entry['targetStudentIds']:
+            meta['targetStudentIds'] = [student_id]
         if (not is_standalone_active and in_package and not in_quest) or entry['hasScheduleOrPasscode']:
             meta['contentLocked'] = True
         exams.append(meta)
@@ -193,6 +195,14 @@ def student_bootstrap(database, uid):
             safe.pop('writingGrading', None)
             safe.pop('teacherFeedback', None)
         results.append(safe)
+    projected_features = {key: deepcopy(row.get(key, [])) for key in feature_lists}
+    for key in ('topicAssignments', 'realExamPackages'):
+        for item in projected_features.get(key, []):
+            if isinstance(item, dict) and item.get('audience') == 'SPECIFIC':
+                item['targetStudentIds'] = [student_id]
+    for item in projected_features.get('sharedLinks', []):
+        if isinstance(item, dict) and item.get('audience') == 'SPECIFIC_STUDENT':
+            item['targetStudentId'] = student_id
     return {
         'schemaVersion': 1,
         'uid': uid,
@@ -200,6 +210,6 @@ def student_bootstrap(database, uid):
         'history': deepcopy(history),
         'results': results,
         'exams': sorted(exams, key=lambda exam: str(exam.get('id', ''))),
-        **{key: deepcopy(row.get(key, [])) for key in feature_lists},
+        **projected_features,
         'announcement': str(row.get('announcement') or ''),
     }

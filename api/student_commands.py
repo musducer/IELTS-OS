@@ -117,12 +117,12 @@ def _entitled_exam(database, uid, exam_id, transaction, student_id=None, passcod
             not isinstance(private.get('questions'), list)):
         raise StudentCommandError(409, "Exam is not ready")
     if not allow_container_inactive:
-        audience = private.get('audience', 'ALL')
+        audience = str(private.get('audience') or 'ALL')
         if audience not in ('ALL', 'SPECIFIC'):
             raise StudentCommandError(409, "Exam audience is invalid")
         if audience == 'SPECIFIC':
             targets = private.get('targetStudentIds')
-            if not isinstance(targets, list) or student_id not in targets:
+            if not isinstance(targets, list) or str(student_id) not in {str(t) for t in targets if t is not None}:
                 raise StudentCommandError(403, "Exam is unavailable")
     if starting and not bypass_schedule_passcode:
         now = int(time.time() * 1000)
